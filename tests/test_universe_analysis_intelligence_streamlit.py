@@ -54,7 +54,12 @@ page.render_universe_analysis()
     app = AppTest.from_string(script).run()
     assert not app.exception
     headings = [item.value for item in app.subheader]
-    assert headings[:3] == ["Universe Analysis", "Current Read", "Company comparison"]
+    assert headings[0] == "Company comparison"
+    workspace_labels = [item.value for item in app.markdown]
+    assert any("Original research question" in value for value in workspace_labels)
+    assert any("Current read" in value for value in workspace_labels)
+    assert any("Universe profile" in value for value in workspace_labels)
+    assert any("Caveats and filters" in value for value in workspace_labels)
     for redundant in ("What Deserves Attention", "What Changed", "Leaders", "Laggards",
                       "Membership Changes", "Caveats"):
         assert redundant not in headings
@@ -62,5 +67,9 @@ page.render_universe_analysis()
     comparison = next(frame.value for frame in app.dataframe if "Intelligence" in frame.value.columns)
     assert {"Intelligence", "Change", "Membership", "Status", "References"}.issubset(comparison.columns)
     assert any("Weak" in value and "Strong" in value for value in comparison["Change"].astype(str))
-    assert any("Important caveats" in item.value for item in app.markdown)
+    assert any("Caveats and filters" in item.value for item in app.markdown)
+    source = open("src/universe_analysis_page.py", encoding="utf-8").read()
+    assert source.index('st.expander("Snapshot / Comparison Context"') > source.index(
+        'st.subheader("Universe distribution"'
+    )
     assert not any(button.label in {"View details", "View member details"} for button in app.button)

@@ -52,18 +52,18 @@ class NavigationStateTest(unittest.TestCase):
 
     def test_sidebar_navigation_and_home_route_remain_registered(self):
         source = Path("app.py").read_text(encoding="utf-8")
-        self.assertIn('st.radio("Navigation", app_pages, key="selected_page")', source)
+        self.assertIn('"Navigation", app_pages, key="selected_page"', source)
         self.assertIn('if selected_page == "Home":', source)
         self.assertIn('"Universe Analysis",', source)
 
     def test_home_has_two_primary_intents_and_user_facing_continue_research(self):
         source = Path("app.py").read_text(encoding="utf-8")
         home = source[source.index("def render_home") : source.index("def actual_time_label")]
-        self.assertEqual(home.count('type="primary"'), 1)
-        self.assertIn("What would you like to research?", home)
-        self.assertIn("Start Research", home)
-        self.assertIn("Analyze Company", home)
-        self.assertIn("Continue Research", home)
+        self.assertEqual(home.count('type="primary"'), 2)
+        self.assertNotIn("What would you like to research?", home)
+        self.assertIn("Build a universe", home)
+        self.assertIn("Analyze a company", home)
+        self.assertIn("render_saved_research_universes", home)
         saved = source[source.index("def render_saved_research_universes") : source.index("def response_field")]
         self.assertNotIn('"Source": str(', saved)
 
