@@ -1,6 +1,7 @@
 """User-facing renderer for one exact Research Universe analysis run."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
@@ -119,68 +120,88 @@ def _semantic_color(value: Any) -> str:
 
 
 def _reset_filters() -> None:
-    for key in ("tam_ticker_search", "tam_profiles", "tam_trend_states", "tam_momentum_states",
-                "tam_volatility_states", "tam_intelligence", "tam_changed", "tam_membership"):
+    for key in ("tam_ticker_search", "tam_profile_choice", "tam_profiles", "tam_trend_states", "tam_momentum_states",
+                "tam_volatility_states", "tam_intelligence", "tam_changed", "tam_membership", "tam_distribution_category", "tam_distribution_view"):
         st.session_state.pop(key, None)
+    for view in ("Profile", "Trend", "Momentum", "Volatility"):
+        st.session_state.pop(f"tam_distribution_category_{view}", None)
 
 
-def _render_presentation_intelligence(snapshot_id: str):
-    """Render compact universe context and return row annotations for the workspace."""
+@dataclass(frozen=True)
+class _PresentationContext:
+    view: Any = None
+    first_observation: bool = False
+    current_read: str = "Comparison context is unavailable for this observation."
+    comparison_summary: str = "Comparison unavailable"
+    caveats: tuple[str, ...] = ()
+    snapshot_lines: tuple[str, ...] = ()
+
+
+def _load_presentation_intelligence(snapshot_id: str) -> _PresentationContext:
+    """Load deterministic presentation facts without deciding page placement."""
     try:
         bundle = build_universe_analysis_presentation(
             snapshot_id, universe_analysis_snapshot_repository_from_env(),
         )
     except Exception as error:
         st.warning("The completed analysis is available, but its intelligence presentation could not be assembled. " + str(error))
-        return None, False
+        return _PresentationContext()
     if bundle.status == PresentationAssemblyStatus.CURRENT_SNAPSHOT_UNAVAILABLE:
         st.warning("The completed analysis is available, but its persisted snapshot could not be loaded.")
-        return None, False
+        return _PresentationContext()
     if bundle.status == PresentationAssemblyStatus.FIRST_SNAPSHOT:
-        st.subheader("Current Read")
-        st.info("This is the first persisted observation for this Research Universe. Current rankings remain available below; interval changes require a prior snapshot.")
-        st.caption("Comparison: first observation · No baseline for interval changes")
-        with st.expander("Snapshot / Comparison Context", icon=":material/history:"):
-            st.caption(f"Current snapshot: {bundle.current_snapshot.snapshot_id}")
-            st.caption(f"Analysis run: {bundle.current_snapshot.analysis_run_id}")
-            st.caption("Comparison status: no prior snapshot")
-        return None, True
+        return _PresentationContext(
+            first_observation=True,
+            current_read=(
+                "This is the first persisted observation. Current rankings are available; "
+                "interval changes require a prior snapshot."
+            ),
+            comparison_summary="First observation · no baseline for interval changes",
+            snapshot_lines=(
+                f"Current snapshot: {bundle.current_snapshot.snapshot_id}",
+                f"Analysis run: {bundle.current_snapshot.analysis_run_id}",
+                "Comparison status: no prior snapshot",
+            ),
+        )
 
     view = build_universe_analysis_streamlit_view_model(bundle)
-    st.subheader("Current Read")
     current_read = view.section("current_read")
-    if current_read.rows:
-        st.write(current_read.rows[0].value)
-    st.caption(
-        f"Comparison: {view.comparison_status.replace('_', ' ')} · "
-        f"Material changes: {view.material_change_count} · "
-        f"Attention candidates: {view.attention_candidate_count} · "
-        f"Membership changes: {view.membership_change_count}"
-    )
     caveats = view.section("caveats")
-    if caveats.rows:
-        st.markdown("**Important caveats**")
-        for row in caveats.rows:
-            st.warning(row.value)
-
-    with st.expander("Snapshot / Comparison Context", icon=":material/history:"):
-        st.caption(f"Universe: {view.universe_id} · version {view.universe_version}")
-        st.caption(f"Current observation: {view.current_observation_at or 'Unavailable'}")
-        st.caption(f"Baseline observation: {view.baseline_observation_at or 'Unavailable'}")
-        st.caption(f"Comparison: {view.comparison_status.replace('_', ' ')}")
-        st.caption(f"Current snapshot: {view.current_snapshot_id}")
-        st.caption(f"Baseline snapshot: {view.baseline_snapshot_id or 'Unavailable'}")
-        st.caption(f"Analysis run: {view.analysis_run_id}")
-        st.caption(f"Unavailable members: {view.unavailable_count}")
-    return view, False
+    return _PresentationContext(
+        view=view,
+        current_read=(
+            current_read.rows[0].value if current_read.rows
+            else "No deterministic current-read narrative is available."
+        ),
+        comparison_summary=(
+            f"Comparison: {view.comparison_status.replace('_', ' ')} · "
+            f"Material changes: {view.material_change_count} · "
+            f"Attention candidates: {view.attention_candidate_count} · "
+            f"Membership changes: {view.membership_change_count}"
+        ),
+        caveats=tuple(row.value for row in caveats.rows),
+        snapshot_lines=(
+            f"Universe: {view.universe_id} · version {view.universe_version}",
+            f"Current observation: {view.current_observation_at or 'Unavailable'}",
+            f"Baseline observation: {view.baseline_observation_at or 'Unavailable'}",
+            f"Comparison: {view.comparison_status.replace('_', ' ')}",
+            f"Current snapshot: {view.current_snapshot_id}",
+            f"Baseline snapshot: {view.baseline_snapshot_id or 'Unavailable'}",
+            f"Analysis run: {view.analysis_run_id}",
+            f"Unavailable members: {view.unavailable_count}",
+        ),
+    )
 
 
 def render_universe_analysis() -> None:
     render_developer_test_data_controls()
     handoff = st.session_state.get("active_universe_analysis_handoff")
     run = st.session_state.get("active_universe_analysis_run")
-    if st.button("Back to Research Universe", icon=":material/arrow_back:"):
-        request_navigation("Research Universe")
+    with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+        if st.button("Back to Research Universe", icon=":material/arrow_back:", type="tertiary"):
+            request_navigation("Research Universe")
+        if run is not None:
+            st.caption("Universe Analysis")
     if handoff is None or run is None:
         st.title("Universe Analysis")
         st.error(
@@ -200,14 +221,22 @@ def render_universe_analysis() -> None:
         return
 
     st.title(run.universe_title)
-    st.subheader("Universe Analysis")
-    if run.research_question:
-        st.caption("Original research question")
-        st.write(f'“{run.research_question}”')
-    st.caption(
-        f"{run.requested_constituent_count} universe members · {len(run.analyzed_tickers)} analyzed · "
-        f"{len(unavailable)} unavailable · Updated {run.timestamp}"
-    )
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        st.caption(
+            f"{run.requested_constituent_count} universe members / {len(run.analyzed_tickers)} analyzed"
+        )
+        if unavailable:
+            attention = st.popover(f"Needs attention ({len(unavailable)} unavailable)")
+        else:
+            st.caption("0 unavailable")
+    if unavailable:
+        with attention:
+            st.dataframe(pd.DataFrame([{
+                "Company": entry.company_name,
+                "Ticker or identifier": entry.ticker_or_identifier or "Unresolved",
+                "Status": entry.status.value, "Reason": entry.reason,
+            } for entry in unavailable]), hide_index=True)
+            st.caption("These members remain part of the Research Universe and are not ranked.")
     persistence_error = st.session_state.get(
         "active_universe_analysis_snapshot_persistence_error"
     )
@@ -256,88 +285,150 @@ def render_universe_analysis() -> None:
         st.error(str(error))
         return
     snapshot_id = st.session_state.get("active_universe_analysis_snapshot_id")
-    intelligence_view = None
-    first_observation = False
+    presentation = _PresentationContext()
     if snapshot_id:
-        intelligence_view, first_observation = _render_presentation_intelligence(snapshot_id)
+        presentation = _load_presentation_intelligence(snapshot_id)
     elif not persistence_error:
         st.warning("The completed analysis is available, but no persisted snapshot is selected for intelligence presentation.")
     profiles = summary["profiles"]
-    bullish = summary["bullish_trends"]
-    with st.container(horizontal=True):
-        st.metric("Companies analyzed", len(ranked), border=True)
-        for label in ("Strong", "Constructive", "Mixed", "Weak"):
-            st.metric(label + " profiles", profiles[label], border=True)
-        st.metric("Bullish trends", bullish, border=True)
-    if profiles["Strong"] + profiles["Constructive"] > len(ranked) / 2:
-        st.write("Most analyzed members currently show strong or constructive technical characteristics.")
-    else:
-        st.write("The analyzed population currently shows a mix of technical characteristics.")
-    st.caption(
-        "Rankings compare current technical characteristics within this Research Universe. "
-        "They are not buy/sell recommendations and do not evaluate companies outside the universe."
-    )
-
-    with st.expander("Population Details"):
-        with st.container(horizontal=True):
-            st.metric("Average RSI", f"{summary['average_rsi']:.1f}" if summary["average_rsi"] is not None else "Unavailable")
-            st.metric("Above 200-day SMA", summary["above_200_day_sma"])
-            st.metric("Bullish MACD", summary["bullish_macd"])
-            st.metric("High volatility", summary["high_volatility"])
-
-    st.subheader("Company comparison")
-    st.caption("Select one row to view its deterministic detail directly below. Filters subset this ranked order; they never rerank it.")
     consolidated = build_consolidated_company_comparison_rows(
-        ranked, intelligence_view, first_observation=first_observation,
+        ranked, presentation.view, first_observation=presentation.first_observation,
     )
-    with st.container(horizontal=True):
-        search = st.text_input("Search", key="tam_ticker_search", placeholder="Company or ticker")
-        profile_filter = st.multiselect("Profile", sorted({row.technical_profile for row in consolidated
-                                                           if row.source_row is not None}), key="tam_profiles")
-        intelligence_filter = st.multiselect(
-            "Intelligence", ["Leader", "Laggard", "Attention"], key="tam_intelligence",
+    trend_options = sorted({str(row["trend_label"]) for row in ranked if row.get("trend_label")})
+    momentum_options = sorted({str(row["momentum_label"]) for row in ranked if row.get("momentum_label")})
+    volatility_options = sorted({str(row["volatility_label"]) for row in ranked if row.get("volatility_label")})
+    intelligence_options = [
+        label for label in ("Leader", "Laggard", "Attention")
+        if any(label in row.intelligence for row in consolidated)
+    ]
+    membership_options = [
+        label for label in ("Existing", "Added", "Removed")
+        if any(row.membership == label for row in consolidated)
+    ]
+    has_changes = any(row.change_type is not None for row in consolidated)
+
+    top_left, top_right = st.columns(2)
+    with top_left.container(border=True, height="stretch", gap="small"):
+        st.markdown("**Original research question**")
+        st.write(run.research_question or "No research question was recorded.")
+    with top_right.container(border=True, height="stretch", gap="small"):
+        st.markdown("**Current read**")
+        st.write(presentation.current_read)
+        st.caption(presentation.comparison_summary)
+
+    bottom_left, bottom_right = st.columns(2)
+    with bottom_left.container(border=True, height="stretch", gap="small"):
+        st.markdown("**Universe profile**")
+        profile_choices = ["All"] + [
+            label for label in ("Strong", "Constructive", "Mixed", "Weak")
+            if profiles[label] > 0
+        ]
+        selected_profile = st.segmented_control(
+            "Technical profile",
+            profile_choices,
+            default="All",
+            format_func=lambda label: f"{label} · {len(ranked) if label == 'All' else profiles[label]}",
+            key="tam_profile_choice",
+            label_visibility="collapsed",
+        ) or "All"
+    with bottom_right.container(border=True, height="stretch", gap="small"):
+        caveats_column, filters_column = st.columns([4, 1], vertical_alignment="center")
+        caveats_column.markdown("**Caveats and filters**")
+        if presentation.caveats:
+            for caveat in presentation.caveats:
+                caveats_column.caption(f":material/warning: {caveat}")
+        else:
+            caveats_column.caption("No comparison caveats were emitted.")
+        with filters_column.popover("Filters", icon=":material/tune:"):
+            trend_filter = st.multiselect("Trend", trend_options, key="tam_trend_states")
+            momentum_filter = st.multiselect("Momentum", momentum_options, key="tam_momentum_states")
+            volatility_filter = st.multiselect("Volatility", volatility_options, key="tam_volatility_states")
+            intelligence_filter = (
+                st.multiselect("Intelligence", intelligence_options, key="tam_intelligence")
+                if intelligence_options else []
+            )
+            membership_filter = (
+                st.multiselect("Membership", membership_options, key="tam_membership")
+                if membership_options else []
+            )
+            changed_filter = st.toggle("Materially changed", key="tam_changed") if has_changes else False
+            st.button("Reset filters", icon=":material/restart_alt:", on_click=_reset_filters)
+            show_details = st.toggle("Show all comparison columns", key="tam_full_comparison")
+
+    comparison_column, distribution_column = st.columns([5, 3], gap="medium")
+    with distribution_column:
+        st.subheader("Universe distribution")
+        with st.container(border=True, gap="small", key="tam-distribution"):
+            st.caption(f"Share of all {len(ranked)} analyzed companies")
+            distribution_view = st.selectbox(
+                "View", ("Profile", "Trend", "Momentum", "Volatility"),
+                key="tam_distribution_view", label_visibility="collapsed",
+            )
+            distribution_field = {
+                "Profile": "technical_profile", "Trend": "trend_label",
+                "Momentum": "momentum_label", "Volatility": "volatility_label",
+            }[distribution_view]
+            distribution_rows = (
+                [{"State": label, "Count": profiles[label]} for label in ("Strong", "Constructive", "Mixed", "Weak")]
+                if distribution_view == "Profile" else _count_rows(ranked, distribution_field)
+            )
+            for row in distribution_rows:
+                label, bar, amount = st.columns([2.2, 2.8, 1.45], gap="small", vertical_alignment="center")
+                share = row["Count"] / len(ranked) if ranked else 0
+                label.caption(row["State"])
+                bar.progress(share)
+                amount.caption(f"{row['Count']} / {share:.0%}")
+            category_key = f"tam_distribution_category_{distribution_view}"
+            category = st.selectbox(
+                "Filter by category", ["All"] + [row["State"] for row in distribution_rows],
+                key=category_key,
+            )
+            if category != "All":
+                st.caption(f"Active filter: {distribution_view} / {category}")
+                st.button("Clear category filter", on_click=st.session_state.update, kwargs={category_key: "All"})
+    with comparison_column:
+        st.subheader("Company comparison")
+        search = st.text_input(
+            "Filter companies or tickers", key="tam_ticker_search",
+            placeholder="Search companies or tickers", label_visibility="collapsed",
         )
-        membership_filter = st.multiselect(
-            "Membership", ["Added", "Removed"], key="tam_membership",
+        profile_filter = [] if selected_profile == "All" else [selected_profile]
+        visible = filter_analysis_rows(
+            ranked, search=search, profiles=profile_filter, trends=trend_filter,
+            momentum=momentum_filter, volatility=volatility_filter,
         )
-        changed_filter = st.toggle("Changed", key="tam_changed")
-    with st.expander("More current-state filters", expanded=False):
-        with st.container(horizontal=True):
-            trend_filter = st.multiselect("Trend", sorted({row["trend_label"] for row in ranked}), key="tam_trend_states")
-            momentum_filter = st.multiselect("Momentum", sorted({row["momentum_label"] for row in ranked}), key="tam_momentum_states")
-            volatility_filter = st.multiselect("Volatility", sorted({row["volatility_label"] for row in ranked}), key="tam_volatility_states")
-    st.button("Reset filters", icon=":material/restart_alt:", on_click=_reset_filters)
-    visible = filter_analysis_rows(
-        ranked, search=search, profiles=profile_filter, trends=trend_filter,
-        momentum=momentum_filter, volatility=volatility_filter,
-    )
-    current_tickers = {row["ticker"] for row in visible}
-    visible_comparison = tuple(row for row in filter_consolidated_company_rows(
-        consolidated, intelligence=tuple(intelligence_filter), changed=changed_filter,
-        memberships=tuple(membership_filter), profiles=tuple(profile_filter),
-    ) if row.source_row is None or row.ticker in current_tickers)
-    st.caption(f"Showing {len(visible_comparison)} of {len(consolidated)} comparison rows")
-    comparison = pd.DataFrame([{
-        "Rank": row.rank, "Company": row.company, "Ticker": row.ticker,
-        "Technical Profile": row.technical_profile, "Trend": row.trend, "Momentum": row.momentum,
-        "Positioning": row.positioning, "Volatility": row.volatility,
-        "Intelligence": " · ".join(row.intelligence) or "—",
-        "Change": row.change_status + (f" · {row.change_summary}" if row.change_summary else ""),
-        "Membership": row.membership,
-        "Status": row.analysis_status + (f" · {row.comparison_limitation}" if row.comparison_limitation else ""),
-        "References": len(row.evidence_refs),
-    } for row in visible_comparison])
-    styled_comparison = comparison.style.map(
-        _semantic_color,
-        subset=["Technical Profile", "Trend", "Momentum", "Positioning", "Change"],
-    ) if not comparison.empty else comparison
-    event = st.dataframe(
-        styled_comparison,
-        hide_index=True,
-        on_select="rerun",
-        selection_mode="single-row",
-        key=f"universe_company_comparison_{selection_scope}",
-    )
+        if category != "All":
+            visible = [row for row in visible if str(row.get(distribution_field) or "Unavailable") == category]
+        current_tickers = {row["ticker"] for row in visible}
+        visible_comparison = tuple(row for row in filter_consolidated_company_rows(
+            consolidated, intelligence=tuple(intelligence_filter), changed=changed_filter,
+            memberships=tuple(membership_filter), profiles=tuple(profile_filter),
+        ) if (row.source_row is None and category == "All") or row.ticker in current_tickers)
+        st.caption(f"Showing {len(visible_comparison)} of {len(consolidated)} comparison rows")
+        comparison = pd.DataFrame([{
+            "Rank": row.rank, "Company": row.company, "Ticker": row.ticker,
+            "Technical Profile": row.technical_profile, "Trend": row.trend, "Momentum": row.momentum,
+            "Positioning": row.positioning, "Volatility": row.volatility,
+            "Intelligence": " · ".join(row.intelligence) or "—",
+            "Change": row.change_status + (f" · {row.change_summary}" if row.change_summary else ""),
+            "Membership": row.membership,
+            "Status": row.analysis_status + (f" · {row.comparison_limitation}" if row.comparison_limitation else ""),
+            "References": len(row.evidence_refs),
+        } for row in visible_comparison])
+        styled_comparison = comparison.style.map(
+            _semantic_color,
+            subset=["Technical Profile", "Trend", "Momentum", "Positioning", "Change"],
+        ) if not comparison.empty else comparison
+        compact_columns = ["Rank", "Company", "Ticker", "Technical Profile", "Trend", "Volatility"]
+        event = st.dataframe(
+            styled_comparison,
+            hide_index=True,
+            height=min(320, 36 + 35 * max(1, len(comparison))),
+            column_order=None if show_details or comparison.empty else compact_columns,
+            on_select="rerun",
+            selection_mode="single-row",
+            key=f"universe_company_comparison_{selection_scope}_{tuple(row.ticker for row in visible_comparison)}",
+        )
     selected_rows = tuple(event.selection.rows)
     if selected_rows:
         selected_index = selected_rows[-1]
@@ -361,24 +452,54 @@ def render_universe_analysis() -> None:
         selected = active["ticker"]
         row = next(item for item in visible if item["ticker"] == selected)
         explanation = analysis_explanation(row)
-        with st.container():
-            st.write(f"Rank #{row['rank']} of {len(ranked)} analyzed")
-            st.metric("Current Technical Profile", row["technical_profile"])
+        with st.container(border=True, gap="small", key="selected-company-detail"):
+            identity, profile, action = st.columns([3, 2, 2], gap="small", vertical_alignment="center")
+            with identity:
+                st.subheader(f"{row['company_name']} ({selected})", anchor=False)
+                st.write(f"Rank #{row['rank']} of {len(ranked)} analyzed")
+            profile.metric("Current Technical Profile", row["technical_profile"])
+            open_company = action.button("View Company Analysis", key="view_company_analysis")
             st.write(explanation["summary"])
-            st.markdown("**Why it ranks here**")
-            for item in explanation["positives"] or ("No positive factor is fully supported by the available indicators.",):
-                st.write("✓ " + item)
-            st.markdown("**Watch-outs**")
-            for item in explanation["watchouts"] or ("No significant extension or momentum concerns are currently identified.",):
-                st.write("⚠ " + item)
-            st.markdown("**Core factors**")
-            factor_frame = pd.DataFrame(core_factor_rows(row))
-            st.dataframe(
-                factor_frame.style.map(_semantic_color, subset=["Interpretation"]),
-                hide_index=True,
-            )
+
+            support, risks = st.columns(2)
+            with support.container(border=True, height="stretch", gap="small"):
+                st.markdown("#### :green[:material/check_circle:] Why it ranks here")
+                positives = explanation["positives"]
+                if positives:
+                    for item in positives:
+                        st.markdown(f":green[:material/check:] {item}")
+                else:
+                    st.caption("The available indicators do not fully support a positive factor.")
+
+            with risks.container(border=True, height="stretch", gap="small"):
+                st.markdown("#### :orange[:material/warning:] Watch-outs")
+                watchouts = explanation["watchouts"]
+                if watchouts:
+                    for item in watchouts:
+                        st.markdown(f":orange[:material/priority_high:] {item}")
+                else:
+                    st.caption("The current indicators show no significant extension or momentum concerns.")
+
+            with st.container(key="company-core-factors", gap=None), st.expander(
+                "Core Factors", icon=":material/table_chart:", expanded=True,
+            ):
+                st.html("""
+                    <style>
+                    .st-key-selected-company-detail h4,
+                    .st-key-company-core-factors summary p {
+                        font-size: 1.25rem;
+                        font-weight: 600;
+                    }
+                    </style>
+                """)
+                factor_frame = pd.DataFrame(core_factor_rows(row))
+                st.dataframe(
+                    factor_frame.style.map(_semantic_color, subset=["Interpretation"]),
+                    hide_index=True,
+                    height=280,
+                )
             st.caption(f"Observation timestamp: {row.get('technical_timestamp') or 'Unavailable'}")
-            if st.button("View Company Analysis", key="view_company_analysis"):
+            if open_company:
                 st.session_state.company_analysis_context = {
                     "ticker": selected, "company_name": row["company_name"], "row": row,
                     "parent_handoff": handoff, "parent_universe_id": run.universe_id,
@@ -390,29 +511,12 @@ def render_universe_analysis() -> None:
                 }
                 request_navigation("Company Analysis")
 
-    if unavailable:
-        st.subheader("Needs Attention")
-        st.dataframe(pd.DataFrame([{
-            "Company": entry.company_name,
-            "Ticker or identifier": entry.ticker_or_identifier or "Unresolved",
-            "Status": entry.status.value, "Reason": entry.reason,
-        } for entry in unavailable]), hide_index=True)
-        st.caption("These members remain part of the Research Universe and are not ranked.")
-
-    with st.expander("Universe distribution", expanded=False, icon=":material/bar_chart:"):
-        st.caption("Optional population-level diagnostics for the currently visible companies.")
-        columns = st.columns(2)
-        for index, (label, field) in enumerate((
-            ("Technical Profile Distribution", "technical_profile"),
-            ("Trend Distribution", "trend_label"),
-            ("Momentum Distribution", "momentum_label"),
-            ("Volatility Distribution", "volatility_label"),
-        )):
-            with columns[index % 2]:
-                st.markdown("**" + label + "**")
-                chart_rows = _count_rows(visible, field)
-                if chart_rows:
-                    st.bar_chart(pd.DataFrame(chart_rows).set_index("State"), y="Count")
+    with st.expander("Snapshot / Comparison Context", icon=":material/history:"):
+        if presentation.snapshot_lines:
+            for line in presentation.snapshot_lines:
+                st.caption(line)
+        else:
+            st.caption("No persisted comparison context is available.")
 
     with st.expander("Technical Data & Diagnostics", icon=":material/database:"):
         st.caption(f"Current exact run/scan ID: {run.scan_id}")

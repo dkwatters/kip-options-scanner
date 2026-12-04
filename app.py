@@ -74,6 +74,7 @@ from src.quality_diagnostics import (
 from src.navigation import apply_pending_navigation, request_navigation
 from src.rce_benchmark_explorer_page import render_benchmark_explorer
 from src.research_universe_builder_page import render_research_universe_builder, start_new_research
+from src.research_universe_library import render_saved_research_universes as render_saved_universe_collection
 from src.research_universe_review_page import render_current_research_universe_page
 from src.research_universe_repository import (
     recover_universe_from_snapshot,
@@ -1540,98 +1541,8 @@ def render_recent_research():
 
 
 def render_saved_research_universes(active_universe_path, active_universe_symbols):
-    """Render every durable universe plus legacy CSV and recoverable snapshots."""
-    repository = research_universe_repository_from_env()
-    persisted = repository.list_all()
-    orphaned = repository.list_orphaned_snapshots()
-    persisted_ids = {universe.universe_id for universe in persisted}
-
-    for universe in persisted:
-        with st.container(border=True):
-            st.subheader(universe.title)
-            st.caption(
-                f"{len(universe.approved_membership)} companies · "
-                f"{universe.state.value.replace('_', ' ').title()}"
-            )
-            if st.button(
-                "Open Research Universe", key=f"open_persisted_universe_{universe.universe_id}",
-            ):
-                st.session_state.current_research_universe = repository.get(universe.universe_id)
-                request_navigation("Research Universe")
-
-    for orphan in orphaned:
-        with st.container(border=True):
-            st.subheader(orphan.title)
-            st.caption(f"{orphan.member_count} companies · Recovered analysis available")
-            st.info(
-                "The original editable project record was not persisted. Opening this item "
-                "recovers the exact membership captured by its latest analysis snapshot."
-            )
-            if st.button(
-                "Open Research Universe", key=f"recover_snapshot_universe_{orphan.universe_id}",
-            ):
-                recovered = recover_universe_from_snapshot(orphan.snapshot)
-                repository.save(recovered)
-                st.session_state.current_research_universe = recovered
-                request_navigation("Research Universe")
-
-    universe_rows = []
-    for universe_path in sorted((ROOT / "data").glob("*.csv")):
-        if universe_path.stem.casefold() == "universe_default":
-            continue
-        try:
-            universe = load_universe(str(universe_path))
-            security_count = len(universe)
-        except UniverseError:
-            security_count = UNAVAILABLE
-        universe_id = str(uuid5(NAMESPACE_URL, f"kip-options-scanner:{universe_path.resolve()}"))
-        if universe_id in persisted_ids:
-            continue
-        universe_rows.append(
-            {
-                "Research Universe": universe_path.stem.replace("_", " ").title().removesuffix(" V1"),
-                "Companies": security_count,
-                "Availability": "Available",
-                "_path": universe_path,
-                "_universe_id": universe_id,
-            }
-        )
-
-    if not persisted and not orphaned and not universe_rows and not active_universe_symbols:
-        st.info("Your saved and recent Research Universes will appear here.")
-        return
-
-    if universe_rows:
-        for index, row in enumerate(universe_rows):
-            with st.container(border=True):
-                st.subheader(row["Research Universe"])
-                st.caption(f"{row['Companies']} companies · {row['Availability']}")
-                if st.button("Open Research Universe", key=f"open_compatibility_universe_{index}"):
-                    from src.research_universe import ResearchUniverseReviewService, UniverseType
-                    from src.research_universe_builder_page import _saved_records, readable_universe_title
-
-                    universe_id = row["_universe_id"]
-                    imported = ResearchUniverseReviewService().assemble(
-                        universe_id=universe_id,
-                        title=readable_universe_title(None, row["Research Universe"], ""),
-                        starting_companies=_saved_records(row["_path"], universe_id),
-                        provenance={
-                            "persistence": "compatibility_csv",
-                            "universe_type": UniverseType.IMPORTED,
-                            "saved_research_source": str(row["_path"]),
-                            "source_summary": "Compatibility CSV data",
-                        },
-                    )
-                    repository.save(imported)
-                    st.session_state.current_research_universe = imported
-                    request_navigation("Research Universe")
-
-    if active_universe_symbols:
-        st.caption(
-            "Current active Research Universe contains "
-            + str(len(active_universe_symbols))
-            + " securities."
-        )
+    """Render the shared account-free saved-universe collection."""
+    render_saved_universe_collection(root=ROOT, key_prefix="home_saved")
 
 
 def response_field(structured_response, field_name, default=UNAVAILABLE):
@@ -2130,42 +2041,38 @@ def render_research_repository_page():
 
 def render_home(active_universe_path, active_universe_symbols):
     """Render the product landing page without starting analytical work."""
-    st.title("Home")
-    st.markdown("## What would you like to research?")
-    st.write("Start with an idea. We'll build a Research Universe, refine it together, and then analyze it.")
-    st.space("small")
+    st.title("Research Desk")
+    st.write("Start with a theme or go straight to a company.")
 
-    market_column, company_column = st.columns(2, gap="large")
+    market_column, company_column = st.columns(2, gap="medium")
     with market_column:
         with st.container(border=True, height="stretch"):
-            st.subheader("Build a Research Universe")
+            st.subheader(":blue[:material/layers:] Research a theme")
             st.write(
                 "Research an industry, technology, investment theme, market segment, "
                 "or competitive landscape."
             )
-            st.space("small")
+            st.space("stretch")
             if st.button(
-                "Start Research",
+                "Build a universe",
                 type="primary",
-                width="stretch",
+                width="content",
                 key="home_launch_market_research",
             ):
                 start_new_research()
     with company_column:
         with st.container(border=True, height="stretch"):
-            st.subheader("Company")
+            st.subheader(":blue[:material/apartment:] Research a company")
             st.write("Analyze an individual publicly traded company.")
-            st.space("small")
+            st.space("stretch")
             if st.button(
-                "Analyze Company",
-                width="stretch",
+                "Analyze a company",
+                type="primary",
+                width="content",
                 key="home_analyze_company",
             ):
                 request_navigation("Company Analysis")
 
-    st.space("medium")
-    st.header("Continue Research")
-    st.caption("Research Universes are living projects you can return to as your work develops.")
     current_universe = st.session_state.get("current_research_universe")
     if current_universe:
         research_universe_repository_from_env().save(current_universe)
@@ -3450,7 +3357,7 @@ def enforce_app_password():
 
 def main():
     load_local_environment()
-    st.set_page_config(page_title="Kip Options Scanner", layout="wide")
+    st.set_page_config(page_title="Kip Research", layout="wide")
     enforce_app_password()
     apply_pending_navigation()
     default_universe_path = str(ROOT / "data" / "technology_growth_ai_v1.csv")
@@ -3465,7 +3372,8 @@ def main():
         "Benchmark Curator Workbench": "Administration",
         "Security Analysis Explorer": "Company Analysis",
         "Security Research": "Company Analysis",
-        "Opportunity Research": "Opportunities",
+        "Opportunity Research": "Home",
+        "Opportunities": "Home",
         "Research Repository": "History",
         "Tradier Connection": "Administration",
         "Startup Check": "Administration",
@@ -3479,19 +3387,39 @@ def main():
         "Research Universe",
         "Universe Analysis",
         "Company Analysis",
-        "Opportunities",
         "History",
         "Administration",
     ]
+    icons = dict(zip(app_pages, ("home", "rocket_launch", "layers", "bar_chart", "apartment", "history", "settings")))
+    st.html("""
+        <style>
+        .stMainBlockContainer {padding-top: 3rem; padding-inline: clamp(1rem, 2.5vw, 2.5rem);}
+        [data-testid="stSidebarContent"] {background: #eaf1f7;}
+        [data-testid="stSidebar"][aria-expanded="true"] {width: 250px !important; min-width: 250px !important;}
+        [data-testid="stSidebar"] [role="radiogroup"] {gap: .2rem;}
+        [data-testid="stSidebar"] [role="radiogroup"] label {width: 100%; min-height: 40px; margin: 0; padding: .45rem .6rem; border-radius: .45rem;}
+        [data-testid="stSidebar"] [role="radiogroup"] label p {white-space: nowrap;}
+        [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {background: #124d70;}
+        [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p {color: white; font-weight: 600;}
+        [data-testid="stSidebar"] [role="radiogroup"] label:focus-within {outline: 2px solid #173f73;}
+        .stMainBlockContainer:has(.st-key-tam-distribution) > [data-testid="stVerticalBlock"] {gap: .65rem;}
+        .stMainBlockContainer:has(.st-key-tam-distribution) h1 {padding-block: .25rem;}
+        .stMainBlockContainer:has(.st-key-tam-distribution) [data-testid="stPopoverButton"] p {white-space: nowrap;}
+        .st-key-suggestion-inspection h3 {padding-block: .2rem; font-size: 1.3rem;}
+        .kip-wordmark {display: flex; align-items: center; gap: .6rem; font-size: 1.2rem; font-weight: 750; white-space: nowrap;}
+        .kip-mark {background: #124d70; color: white; border-radius: .45rem; padding: .35rem .45rem; font-size: .9rem;}
+        @media (max-width: 760px) {
+            .stMainBlockContainer [data-testid="stHorizontalBlock"]:not([class*="st-key-saved-table-"] *, .st-key-tam-distribution *) {flex-wrap: wrap; row-gap: 1rem;}
+            .stMainBlockContainer [data-testid="stHorizontalBlock"]:not([class*="st-key-saved-table-"] *, .st-key-tam-distribution *) > [data-testid="stColumn"] {flex: 1 1 100%; min-width: 0;}
+        }
+        </style>
+    """)
     with st.sidebar:
-        st.markdown("## Kip Research")
-        selected_page = st.radio("Navigation", app_pages, key="selected_page")
-        if selected_page == "Opportunities":
-            st.text_input(
-                "Research Universe CSV",
-                key="research_universe_path",
-            )
-            reload_universe = st.button("Reload Research Universe CSV")
+        st.html('<div class="kip-wordmark"><span class="kip-mark">KR</span>Kip Research</div>')
+        selected_page = st.radio(
+            "Navigation", app_pages, key="selected_page",
+            format_func=lambda page: f":material/{icons[page]}:  " + ("Research Desk" if page == "Home" else page),
+        )
 
     path = st.session_state.research_universe_path
     universe_error = None

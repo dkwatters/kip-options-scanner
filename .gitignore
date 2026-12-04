@@ -2,10 +2,13 @@
 __pycache__/
 *.pyc
 .vscode/
-.streamlit/
+.streamlit/*
+!.streamlit/config.toml
 data/research/opportunity_scans.sqlite
 data/research/rce_benchmarks.sqlite
 .venv/
 .pytest_cache/
 data/research/*.sqlite
 logs/
+
+.local-validation/

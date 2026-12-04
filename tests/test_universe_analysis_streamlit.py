@@ -58,13 +58,13 @@ def _comparison(app):
 
 
 def _select_company_row(app, index):
-    key = "universe_company_comparison_cyber:v3:exact-cyber"
+    key = "universe_company_comparison_cyber:v3:exact-cyber_('CRWD', 'PANW', 'ZS')"
     app.session_state[key] = {"selection": {"rows": [index], "columns": [], "cells": []}}
     return app.run()
 
 
 def _deselect_company_row(app):
-    key = "universe_company_comparison_cyber:v3:exact-cyber"
+    key = "universe_company_comparison_cyber:v3:exact-cyber_('CRWD', 'PANW', 'ZS')"
     app.session_state[key] = {"selection": {"rows": [], "columns": [], "cells": []}}
     return app.run()
 
@@ -95,6 +95,47 @@ def test_filters_change_display_not_total_and_reset_restores_rows():
     assert len(_comparison(app)) == 3
 
 
+def test_profile_summary_filters_comparison_without_reranking():
+    app = AppTest.from_string(APP).run()
+    next(widget for widget in app.segmented_control if widget.label == "Technical profile").set_value("Strong")
+    app.run()
+    table = _comparison(app)
+    assert list(table["Ticker"]) == ["CRWD", "PANW"]
+    assert list(table["Rank"]) == [1, 2]
+    assert set(table["Technical Profile"]) == {"Strong"}
+
+
+def test_compact_workspace_shows_zero_profiles_and_populates_valid_filters():
+    app = AppTest.from_string(APP).run()
+    markdown = [item.value for item in app.markdown]
+    assert any("Original research question" in value for value in markdown)
+    assert any("Current read" in value for value in markdown)
+    assert any("Universe profile" in value for value in markdown)
+    assert any("Caveats and filters" in value for value in markdown)
+    assert len(app.get("progress")) == 4
+    assert sum(item.value == "0 / 0%" for item in app.caption) == 2
+    assert next(widget for widget in app.multiselect if widget.label == "Trend").options
+    assert next(widget for widget in app.multiselect if widget.label == "Momentum").options
+    assert next(widget for widget in app.multiselect if widget.label == "Volatility").options
+    assert not any(widget.label == "Intelligence" for widget in app.multiselect)
+
+
+def test_search_and_composed_filters_preserve_authoritative_rank():
+    app = AppTest.from_string(APP).run()
+    next(widget for widget in app.segmented_control if widget.label == "Technical profile").set_value("Strong")
+    next(widget for widget in app.multiselect if widget.label == "Trend").set_value(
+        ["Bullish alignment", "Constructive"]
+    )
+    next(widget for widget in app.text_input if widget.label == "Filter companies or tickers").set_value("Palo")
+    app.run()
+    table = _comparison(app)
+    assert list(table["Ticker"]) == ["PANW"]
+    assert list(table["Rank"]) == [2]
+    next(button for button in app.button if button.label == "Reset filters").click()
+    app.run()
+    assert list(_comparison(app)["Rank"]) == [1, 2, 3]
+
+
 def test_detail_and_company_handoff_retain_parent_context():
     app = AppTest.from_string(APP).run()
     assert not any(select.label == "View details" for select in app.selectbox)
@@ -121,15 +162,18 @@ def test_table_selection_updates_detail_and_is_scoped_to_run():
     app = AppTest.from_string(APP).run()
     _select_company_row(app, 0)
     assert app.session_state["universe_analysis_active_company"]["ticker"] == "CRWD"
+    assert any(heading.value == "CrowdStrike (CRWD)" for heading in app.subheader)
     assert any(metric.label == "Current Technical Profile" for metric in app.metric)
     assert any("Rank #1 of 3 analyzed" in item.value for item in app.markdown)
     assert not any("Why this profile?" in expander.label for expander in app.expander)
 
     _select_company_row(app, 2)
     assert app.session_state["universe_analysis_active_company"]["ticker"] == "ZS"
+    assert any(heading.value == "Zscaler (ZS)" for heading in app.subheader)
+    assert not any(heading.value == "CrowdStrike (CRWD)" for heading in app.subheader)
     assert any("Rank #3 of 3 analyzed" in item.value for item in app.markdown)
     assert not any("Rank #1 of 3 analyzed" in item.value for item in app.markdown)
-    selected_rows = app.session_state["universe_company_comparison_cyber:v3:exact-cyber"]["selection"]["rows"]
+    selected_rows = app.session_state["universe_company_comparison_cyber:v3:exact-cyber_('CRWD', 'PANW', 'ZS')"]["selection"]["rows"]
     assert selected_rows == [2]
 
     app.session_state["active_universe_analysis_run"].scan_id = "another-run"
@@ -169,8 +213,8 @@ def test_diagnostics_retain_raw_data_and_history_is_secondary():
 def test_population_charts_are_in_optional_collapsed_distribution_section():
     app = AppTest.from_string(APP).run()
     source = open("src/universe_analysis_page.py", encoding="utf-8").read()
-    assert 'st.expander("Universe distribution", expanded=False' in source
-    assert any("Technical Profile Distribution" in item.value for item in app.markdown)
+    assert 'st.subheader("Universe distribution")' in source
+    assert any(widget.label == "Filter by category" for widget in app.selectbox)
 
 
 def test_investor_copy_omits_removed_implementation_language():

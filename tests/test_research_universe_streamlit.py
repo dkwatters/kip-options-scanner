@@ -110,18 +110,18 @@ from src.research_universe_builder_page import render_research_universe_builder
 render_research_universe_builder(root=Path("."))
 ''').run()
         self.assertFalse(app.exception)
-        topic = next(row for row in app.selectbox if row.label == "Established research topic")
+        topic = next(row for row in app.selectbox if row.label == "Established research topic (optional)")
         self.assertEqual(len(topic.options), 18)  # prompt plus 17 established topics
-        company_input = next(row for row in app.text_area if row.label == "Ticker symbols")
+        company_input = next(row for row in app.text_input if row.label == "Ticker symbols")
         self.assertEqual(company_input.value, "")
         self.assertNotIn("TSCO", company_input.value)
-        self.assertEqual(company_input.placeholder, "CRWD, PANW, ZS")
+        self.assertEqual(company_input.placeholder, "Optional, e.g. CRWD, PANW, ZS")
         topic.select("AI Data-Center Networking and Cabling")
         company_input.set_value("MSFT")
         app.run()
-        preview = "\n".join(row.value for row in app.markdown)
-        self.assertIn("Established topic: AI Data-Center Networking and Cabling", preview)
-        self.assertIn("Known or starting companies: 18", preview)
+        preview = "\n".join(row.value for row in (*app.markdown, *app.caption))
+        self.assertIn("AI Data-Center Networking and Cabling", preview)
+        self.assertIn("Starting companies (18)", preview)
         self.assertIn("MSFT", preview)
         visible_copy = " ".join(
             [row.value for row in app.markdown]
@@ -135,12 +135,9 @@ render_research_universe_builder(root=Path("."))
         app = AppTest.from_string(GENERAL_USER_APP).run()
         self.assertFalse(app.exception)
         self.assertEqual(app.title[0].value, "Smoke universe")
-        self.assertEqual([row.value for row in app.header], ["Universe Members"])
-        self.assertEqual(
-            [row.value for row in app.subheader],
-            ["Summary", "Suggested Companies", "Add Companies"],
-        )
-        self.assertTrue(any(button.label == "Analyze Universe" for button in app.button))
+        self.assertEqual([row.label for row in app.tabs], ["Universe members (3)", "Suggested companies (1)"])
+        self.assertIn("Add Companies", [row.label for row in app.button])
+        self.assertTrue(any(button.label.startswith("Analyze universe (") for button in app.button))
         self.assertFalse(any(button.label == "Analyze Companies" for button in app.button))
         visible = " ".join([row.value for row in app.header] + [row.value for row in app.caption])
         self.assertNotIn("Population handoff contract", visible)
@@ -164,9 +161,9 @@ render_research_universe_review(universe, key_prefix="question_only")
         self.assertFalse(app.exception)
         self.assertEqual(app.title[0].value, "Nuclear Energy and Uranium")
         self.assertFalse(any("0 members" in row.value for row in app.caption))
-        self.assertTrue(any("Ready for you to establish membership" in row.value for row in app.caption))
-        self.assertEqual([row.value for row in app.subheader], ["Summary", "Suggested Companies", "Add Companies"])
-        analyze = next(button for button in app.button if button.label == "Analyze Universe")
+        self.assertTrue(any("Add companies below to establish this Research Universe" in row.value for row in app.caption))
+        self.assertEqual([row.label for row in app.tabs], ["Universe members (0)", "Suggested companies (0)"])
+        analyze = next(button for button in app.button if button.label.startswith("Analyze universe ("))
         self.assertTrue(analyze.disabled)
 
     def test_question_only_with_recommendations_is_a_normal_review_state(self):
@@ -184,8 +181,8 @@ render_research_universe_review(universe, key_prefix="question_recommendations")
 ''').run()
         self.assertFalse(app.exception)
         self.assertTrue(any("We identified companies" in row.value for row in app.info))
-        self.assertEqual(app.subheader[1].value, "Suggested Companies")
-        self.assertTrue(next(button for button in app.button if button.label == "Analyze Universe").disabled)
+        self.assertEqual(app.tabs[1].label, "Suggested companies (1)")
+        self.assertTrue(next(button for button in app.button if button.label.startswith("Analyze universe (")).disabled)
 
     def test_visible_primary_workflow_has_no_implementation_terminology(self):
         launchpad = AppTest.from_string(r'''
@@ -206,10 +203,14 @@ render_research_universe_builder(root=Path("."))
         app = self._launchpad_app()
         question = next(row for row in app.text_area if row.label == "What are you interested in researching?")
         question.set_value("Which companies support hyperscaler infrastructure?")
+        next(row for row in app.text_input if row.label == "Research Universe name").set_value(
+            "Hyperscaler Infrastructure Leaders"
+        )
         app.run()
         next(button for button in app.button if button.label == "Launch Research").click()
         app.run()
         universe = app.session_state["current_research_universe"]
+        self.assertEqual(universe.title, "Hyperscaler Infrastructure Leaders")
         self.assertEqual(universe.research_question, "Which companies support hyperscaler infrastructure?")
         self.assertGreater(universe.progress.pending, 0)
         self.assertEqual(universe.progress.included, 0)
@@ -220,7 +221,7 @@ render_research_universe_builder(root=Path("."))
         next(row for row in app.text_area if row.label == "What are you interested in researching?").set_value(
             "Research cloud infrastructure."
         )
-        next(row for row in app.text_area if row.label == "Ticker symbols").set_value("MSFT, AMZN")
+        next(row for row in app.text_input if row.label == "Ticker symbols").set_value("MSFT, AMZN")
         app.run()
         next(button for button in app.button if button.label == "Launch Research").click()
         app.run()
@@ -232,7 +233,7 @@ render_research_universe_builder(root=Path("."))
 
     def test_launchpad_established_topic_records_topic_and_membership(self):
         app = self._launchpad_app()
-        next(row for row in app.selectbox if row.label == "Established research topic").select(
+        next(row for row in app.selectbox if row.label == "Established research topic (optional)").select(
             "AI Data-Center Networking and Cabling"
         )
         app.run()
@@ -255,7 +256,7 @@ if "current_research_universe" not in st.session_state:
     )
 render_current_research_universe_page()
 ''').run()
-        next(button for button in app.button if button.label == "Analyze Universe").click()
+        next(button for button in app.button if button.label.startswith("Analyze universe (")).click()
         app.run()
         preflight = app.session_state["active_universe_analysis_preflight"]
         self.assertEqual(preflight.handoff.approved_constituents, ("AAA",))
@@ -273,6 +274,24 @@ render_current_research_universe_page()
             "CURATOR ai-data-center-networking-cabling" in item.value
             for item in app.markdown
         ))
+
+    def test_inspecting_a_suggestion_does_not_select_it_for_bulk_review(self):
+        app = AppTest.from_string(MUTATION_APP).run()
+        original = app.session_state["universe"]
+        inspection = next(frame for frame in app.dataframe if frame.key.endswith("_inspect"))
+        app.session_state[inspection.key] = {"selection": {"rows": [2]}}
+        app.run()
+        assert not app.exception
+        assert any(heading.value == "Company 2" for heading in app.subheader)
+        assert app.session_state["universe"] == original
+        assert next(button for button in app.button if button.label == "Add Selected").disabled
+        next(button for button in app.button if button.label == "Leave pending").click()
+        app.run()
+        assert app.session_state["universe"] == original
+        app.session_state[inspection.key] = {"selection": {"rows": [2]}}
+        next(button for button in app.button if button.label == "Add to universe").click()
+        app.run()
+        assert [member.company_name for member in app.session_state["universe"].approved_membership] == ["Company 2"]
 
     def test_stale_selection_indexes_are_rejected_as_one_snapshot(self):
         from src.research_universe import ResearchUniverseReviewService, UniverseSource, source_record
@@ -389,8 +408,8 @@ render_current_research_universe_page()
         member_table = app.dataframe[0].value
         self.assertEqual(member_table.iloc[0]["Company"], "ZSCALAR")
         self.assertEqual(member_table.iloc[0]["Status"], "Identity unresolved")
-        self.assertFalse(next(button for button in app.button if button.label == "Analyze Universe").disabled)
-        next(button for button in app.button if button.label == "Analyze Universe").click()
+        self.assertFalse(next(button for button in app.button if button.label.startswith("Analyze universe (")).disabled)
+        next(button for button in app.button if button.label.startswith("Analyze universe (")).click()
         app.run()
         preflight = app.session_state["active_universe_analysis_preflight"]
         self.assertEqual(len(preflight.ledger), 1)

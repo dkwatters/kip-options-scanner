@@ -23,9 +23,8 @@ class ResearchUniverseBuilderTest(unittest.TestCase):
             genuine = data / "my_research_universe.csv"
             genuine.touch()
             self.assertEqual(_saved_options(Path(directory)), (genuine,))
-        home_source = Path("app.py").read_text(encoding="utf-8")
-        saved = home_source[home_source.index("def render_saved_research_universes") : home_source.index("def response_field")]
-        self.assertIn('universe_path.stem.casefold() == "universe_default"', saved)
+        library_source = Path("src/research_universe_library.py").read_text(encoding="utf-8")
+        self.assertIn('path.stem.casefold() == "universe_default"', library_source)
 
     def test_entry_point_is_registered_and_uses_shared_curator_language(self):
         app_source = Path("app.py").read_text(encoding="utf-8")
@@ -33,14 +32,14 @@ class ResearchUniverseBuilderTest(unittest.TestCase):
         self.assertIn('"Research Launchpad"', app_source)
         self.assertIn('"Research Universe Builder": "Research Launchpad"', app_source)
         self.assertIn("What are you interested in researching?", page_source)
-        self.assertIn("Browse established research topics — optional", page_source)
+        self.assertIn("Established research topic (optional)", page_source)
         self.assertIn("Launch Research", page_source)
-        self.assertIn("Companies you already know — optional", page_source)
+        self.assertIn("Ticker symbols", page_source)
         self.assertNotIn('placeholder="TSCO', page_source)
         renderer_source = Path("src/research_universe_review_page.py").read_text(encoding="utf-8")
-        self.assertIn("Analyze Universe", renderer_source)
+        self.assertIn("Analyze universe", renderer_source)
         self.assertNotIn('"Analyze Company"', renderer_source)
-        self.assertIn("Suggestion details", renderer_source)
+        self.assertIn("Why it was suggested", renderer_source)
         self.assertNotIn("Authored Source Corpus", page_source)
 
     def test_established_topic_catalog_has_all_seventeen_readable_topics(self):
