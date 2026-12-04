@@ -12,3 +12,4 @@ data/research/*.sqlite
 logs/
 
 .local-validation/
+.pytest-baseline-v05/

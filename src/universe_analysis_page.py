@@ -29,6 +29,7 @@ from src.universe_analysis import (
     filter_analysis_rows,
     ranked_analysis_rows,
 )
+from src.signal_status_ui import render_signal_persistence_failure
 
 
 def _count_rows(rows: list[dict[str, Any]], field: str) -> list[dict[str, Any]]:
@@ -244,6 +245,15 @@ def render_universe_analysis() -> None:
         st.warning(
             "This analysis completed, but its historical snapshot could not be saved. "
             "The current analysis remains available. Details: " + persistence_error
+        )
+    signal_persistence_error = getattr(run, "signal_persistence_error", None)
+    if signal_persistence_error:
+        render_signal_persistence_failure(signal_persistence_error)
+    observation_event_error = getattr(run, "observation_event_persistence_error", None)
+    if observation_event_error:
+        st.warning(
+            "Signals were saved, but Observation Events could not be recorded. "
+            "Historical Signals remain unchanged. Details: " + observation_event_error
         )
     selection_scope = f"{run.universe_id}:v{run.universe_version}:{run.scan_id}"
     active_key = "universe_analysis_active_company"
