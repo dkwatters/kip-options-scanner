@@ -1,0 +1,96 @@
+# POE-B007 — RCE Research Council v0.1
+
+Status: implemented; offline automated acceptance PASS (scripted fake model responses). No live model call has been made. Live acceptance and the four-way benchmark comparison are pending an OpenRouter key and the product owner's go-ahead.
+
+Nothing here claims the council produces better research. That is the question the benchmark comparison exists to answer.
+
+## Product question
+
+The research engine (RCE) answers "Which companies belong in this investment theme, ranked, and why?" with one model. Does a council of three models that check each other's work, plus a separate referee, score higher than the best single model on the 17 human-curated RCE benchmarks, at a cost worth paying?
+
+## What was in place before this release
+
+- A provider-agnostic RCE interface (`interpret(request) -> response`) with one live provider (OpenAI, gpt-4.1-mini) and a deterministic mock.
+- The "multi-stage" RCE workflow (interpret, plan, build, review, present) runs as **one prompt to one model**. Its "Universe Review" is the same model reviewing its own list, not peer review.
+- The benchmark runner accepted only `openai` and `mock`.
+- Entity validation checked ticker format, duplicates and missing names only.
+
+## What this release adds
+
+| Part | Agent? | File | What it does |
+| --- | --- | --- | --- |
+| OpenRouter adapter | n/a | `src/research_conversation/openrouter_provider.py` | One adapter for any OpenRouter model, reusing the exact RCE system prompt, user prompt and parser so single-model results stay comparable. Records tokens and cost per call (OpenRouter's reported cost when returned, else list-price estimate). No mock fallback. |
+| Researcher agents (3) | Yes | `src/rce_council.py` | Claude Sonnet 5.5, GPT-5.4 mini, DeepSeek V4.1 Flash. Each drafts independently with the standard RCE prompt, in parallel. |
+| Critique round | No, a step | `src/rce_council.py` | Each researcher reviews the other researchers' lists: what to remove and what is missing. |
+| Revision | No, a step | `src/rce_council.py` | Each researcher that received feedback fixes its own list once. Skipped when the critiques suggest no changes. |
+| Fact-check rules | No | `fact_check_candidates` | Deterministic: drops malformed or missing tickers, missing company names and duplicates. |
+| Agreement count | No | `count_agreement` | Code counts how many researchers named each ticker. |
+| Referee agent | Yes | `src/rce_council.py` | A separate model ranks the combined candidates and lists unresolved disagreements. |
+| Run record | No | `raw_response["council_record"]` | Every draft, critique, revision, fact-check removal, referee decision, warning, stop reason, token count and cost. |
+
+The council implements the same `interpret` protocol as every RCE provider, so the app (`RCE_PROVIDER=council`) and the benchmark runner use it without special handling.
+
+## Guardrails, enforced in code
+
+- **No mock fallback.** A failed call is recorded as failed. The benchmark runner rejects any response without the provider's live verification marker (`LIVE_OPENROUTER_RCE_RESPONSE`, `LIVE_RCE_COUNCIL_RESPONSE`).
+- **Minimum two researchers.** One researcher may fail and the run continues, recorded; with fewer than two the run fails.
+- **The referee cannot invent companies.** Any ticker no researcher named is removed and recorded as a warning. If the referee leaves out a company every researcher named, that is recorded too.
+- **The referee cannot change agreement.** Agreement labels ("3 of 3") come from code, not from the referee.
+- **One critique round, one revision.** The process always finishes.
+- **Cost cap per question** (default $1.00, `RCE_COUNCIL_MAX_COST_USD`). Reached before the critique: the critique and revision are skipped and recorded. Reached before the referee: the run stops with an error rather than returning an unrefereed answer.
+- A failed revision keeps that researcher's draft and records why.
+
+## Decisions and rejected alternatives
+
+- **One adapter through OpenRouter** rather than three vendor SDKs: one key, one billing account, and a model swap is a configuration change. Accepted cost: OpenRouter's 5.5% credit-purchase fee.
+- **Chat Completions with JSON mode** rather than the OpenAI Responses API, because it is the common format across vendors. If a model rejects JSON mode, the call is retried once without it, and the output is parsed tolerantly.
+- **Mid-tier model from each vendor**, so a council win cannot simply be one stronger model carrying weaker ones.
+- **Referee defaults to Claude Sonnet 5.5**, which is also a researcher. This may favour Claude's list. It is configurable (`--model` for benchmark council runs, `RCE_COUNCIL_REFEREE_MODEL` in the app) and should be measured rather than assumed.
+- **Interpretation, research plan and user presentation come from the first successful researcher** (Claude by default), recorded as `council.interpretation_source`. Only the candidate list is produced by the council. Merging the narrative sections was deferred.
+- **Rejected for v0.1:** open-ended multi-round debate, agents rewriting their own prompts, a deterministic merge when the referee fails, and context-aware enrichment through OpenRouter (that path stays OpenAI-only).
+
+## How to run
+
+Offline tests (no key, no cost):
+
+```
+python -m pytest -q tests/test_rce_council.py
+```
+
+Live, after setting `OPENROUTER_API_KEY` with a spending limit on the key. Start with one benchmark in preview mode:
+
+```
+python scripts/run_rce_benchmarks.py --benchmark <id> --provider council --preview
+```
+
+The four-way comparison on all 17 benchmarks, persisted for comparison:
+
+```
+python scripts/run_rce_benchmarks.py --all --persist --provider openrouter --model anthropic/claude-sonnet-5.5 --label single-claude
+python scripts/run_rce_benchmarks.py --all --persist --provider openrouter --model openai/gpt-5.4-mini --label single-gpt
+python scripts/run_rce_benchmarks.py --all --persist --provider openrouter --model deepseek/deepseek-v4.1-flash --label single-deepseek
+python scripts/run_rce_benchmarks.py --all --persist --provider council-no-critique --label council-vote
+python scripts/run_rce_benchmarks.py --all --persist --provider council --label council-full
+```
+
+Each run prints its score and cost per benchmark plus a cost total. The Jul 13 gpt-4.1-mini baseline remains the reference.
+
+In the app: `RCE_PROVIDER=council` (or `council-no-critique`, or `openrouter` with `RCE_OPENROUTER_MODEL`).
+
+## Automated evidence
+
+`tests/test_rce_council.py`, 19 tests, using a scripted fake OpenRouter client that plays three researchers and a referee, including a malformed ticker, a wrong ticker removed in critique, a missing company added in critique, and a referee that tries to add a company no researcher named. Covers:
+
+- the adapter: parsing, live marker, reported versus estimated cost, failures reported rather than mocked, missing key, retry without JSON mode, tolerant JSON extraction;
+- the rules: fact-check removals and agreement counting;
+- the council: all five stages in order, final ranking and agreement labels, invented-company removal, revision deltas, cost and token totals, no-critique mode, early stop when the critiques suggest nothing, one or two failed researchers, cost cap, a referee that only invents, and a failed revision keeping the draft;
+- the wiring: app factory, benchmark provider creation (key required, no mock), and a full `run_benchmark` scoring a council response with its own cost.
+
+Full suite, local Python 3.13: 606 passed, 2 failed. The 2 failures are in `tests/test_research_universe_streamlit.py` (manual-add flows). They fail identically on `main` at a876f91 before this branch and are unrelated to this change.
+
+## Known limits and next steps
+
+- **Fact-check is format-only.** It does not confirm that a ticker is currently listed. Wiring `candidate_identity_validation` with a live security lookup (for example, Tradier) is the next fact-check step.
+- **No council view in the UI yet.** The app returns the council's ranked list through the existing RCE screens; agreement labels and the run record are in the response but not yet displayed. Deferred until the benchmark shows the council is worth keeping.
+- **Prices are list-price estimates** dated 2026-12-03 when OpenRouter does not report actual cost.
+- **Pending:** one live preview run, then the five persisted runs above, then an adopt-or-reject decision against the bar set in advance.

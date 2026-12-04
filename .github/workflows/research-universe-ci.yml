@@ -14,6 +14,10 @@ on:
       - src/universe_interpretation*.py
       - src/candidate_identity_validation.py
       - src/research_conversation/**
+      - src/rce_council.py
+      - src/rce_benchmark_runner.py
+      - scripts/run_rce_benchmarks.py
+      - tests/test_rce_council.py
       - src/observation_event_repository.py
       - src/observation_events.py
       - src/garch*.py

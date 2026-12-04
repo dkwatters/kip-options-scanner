@@ -31,8 +31,16 @@ def build_parser() -> argparse.ArgumentParser:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true", help="Run without database or artifact writes")
     mode.add_argument("--persist", action="store_true", help="Persist run rows and raw/parsed artifacts")
-    parser.add_argument("--provider", choices=("openai", "mock"))
-    parser.add_argument("--model")
+    parser.add_argument(
+        "--provider",
+        choices=("openai", "openrouter", "council", "council-no-critique", "mock"),
+        help="council and council-no-critique use OpenRouter (OPENROUTER_API_KEY)",
+    )
+    parser.add_argument(
+        "--model",
+        help="Model id. For openrouter it is required (e.g. anthropic/claude-sonnet-5.5); "
+        "for council it selects the referee model.",
+    )
     parser.add_argument("--prompt-version", default=DEFAULT_RCE_PROMPT_VERSION)
     parser.add_argument("--label", default=f"benchmark-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}")
     parser.add_argument("--resume", action="store_true")
@@ -123,9 +131,13 @@ def main(argv: list[str] | None = None) -> int:
     for row in results:
         marker = "PASS" if row["run_status"] == "success" else "FAIL"
         score = f"{row['overall_score']:.4f}" if row.get("overall_score") is not None else "n/a"
-        print(f"{marker} {row['benchmark_id']} score={score} latency={row['latency_seconds']:.3f}s")
+        cost = row.get("estimated_cost")
+        cost_text = f"${cost:.4f}" if isinstance(cost, (int, float)) else "n/a"
+        print(f"{marker} {row['benchmark_id']} score={score} cost={cost_text} latency={row['latency_seconds']:.3f}s")
         if row["error_message"]:
             print(f"  {row['error_type']}: {row['error_message']}")
+    known_costs = [row["estimated_cost"] for row in results if isinstance(row.get("estimated_cost"), (int, float))]
+    print(f"Estimated cost: ${sum(known_costs):.4f} across {len(known_costs)} of {len(results)} run(s) with known cost.")
     print(f"Completed {len(results)} benchmark(s): {sum(row['run_status'] == 'success' for row in results)} successful, {sum(row['run_status'] != 'success' for row in results)} failed.")
     return 1 if any(row["run_status"] != "success" for row in results) else 0
 
