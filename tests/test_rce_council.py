@@ -387,7 +387,7 @@ class WiringTest(unittest.TestCase):
         self.assertIsInstance(council, ResearchCouncil)
         self.assertTrue(council.config.critique_enabled)
         self.assertEqual([m.model_name for m in council.members],
-                         ["anthropic/claude-sonnet-5.5", "openai/gpt-5.4-mini", "deepseek/deepseek-v4.1-flash"])
+                         ["anthropic/claude-sonnet-5.5", "openai/gpt-5.4", "deepseek/deepseek-v4.1-flash"])
         plain = create_research_conversation_provider({**env, "RCE_PROVIDER": "council-no-critique"})
         self.assertFalse(plain.config.critique_enabled)
         single = create_research_conversation_provider({**env, "RCE_PROVIDER": "openrouter"})

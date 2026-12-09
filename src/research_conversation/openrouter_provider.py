@@ -48,7 +48,8 @@ DEFAULT_OPENROUTER_MAX_OUTPUT_TOKENS = 32000
 # council win cannot simply be one stronger model carrying weaker ones.
 COUNCIL_MEMBER_MODELS: dict[str, str] = {
     "claude": "anthropic/claude-sonnet-5.5",
-    "gpt": "openai/gpt-5.4-mini",
+    # GPT-5.4 (not mini) since 2026-12-09: the closest tier match to Claude Sonnet 5.5.
+    "gpt": "openai/gpt-5.4",
     "deepseek": "deepseek/deepseek-v4.1-flash",
 }
 
@@ -58,6 +59,7 @@ COUNCIL_MEMBER_MODELS: dict[str, str] = {
 # upstream host; the conservative (higher) end of the posted range is used.
 OPENROUTER_PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = {
     "anthropic/claude-sonnet-5.5": {"input": 2.00, "output": 10.00},
+    "openai/gpt-5.4": {"input": 2.50, "output": 15.00},
     "openai/gpt-5.4-mini": {"input": 0.75, "output": 4.50},
     "deepseek/deepseek-v4.1-flash": {"input": 0.45, "output": 1.80},
 }

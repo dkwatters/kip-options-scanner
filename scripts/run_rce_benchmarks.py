@@ -20,6 +20,7 @@ from src.rce_benchmark_runner import (  # noqa: E402
     BenchmarkProviderError, compare_run_sets, create_provider, load_all_fixtures,
     markdown_report, run_benchmarks,
 )
+from src.rce_benchmark_metrics import SCORING_CONFIG_V0_2_PATH  # noqa: E402
 from src.research_conversation import DEFAULT_RCE_PROMPT_VERSION  # noqa: E402
 
 
@@ -42,6 +43,10 @@ def build_parser() -> argparse.ArgumentParser:
         "for council it selects the referee model.",
     )
     parser.add_argument("--prompt-version", default=DEFAULT_RCE_PROMPT_VERSION)
+    parser.add_argument(
+        "--scoring-config", type=Path, default=SCORING_CONFIG_V0_2_PATH,
+        help="Scoring rubric version (default v0.2; pass config/rce_benchmark_scoring_v0.1.json for v0.1)",
+    )
     parser.add_argument("--label", default=f"benchmark-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--database", type=Path, default=DEFAULT_BENCHMARK_DB_PATH)
@@ -125,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     results = run_benchmarks(
         fixtures, provider, run_label=args.label, prompt_version=args.prompt_version,
         persist=args.persist, database_path=args.database, artifact_dir=args.artifact_dir,
-        resume=args.resume,
+        resume=args.resume, scoring_config_path=args.scoring_config,
     )
     payload = json.dumps(results, indent=2)
     report = markdown_report(results, f"RCE Benchmark Report: {args.label}")
@@ -139,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{marker} {row['benchmark_id']} score={score} cost={cost_text} latency={row['latency_seconds']:.3f}s")
         if row["error_message"]:
             print(f"  {row['error_type']}: {row['error_message']}")
+    print(f"Scored with {args.scoring_config.name}.")
     known_costs = [row["estimated_cost"] for row in results if isinstance(row.get("estimated_cost"), (int, float))]
     print(f"Estimated cost: ${sum(known_costs):.4f} across {len(known_costs)} of {len(results)} run(s) with known cost.")
     print(f"Completed {len(results)} benchmark(s): {sum(row['run_status'] == 'success' for row in results)} successful, {sum(row['run_status'] != 'success' for row in results)} failed.")

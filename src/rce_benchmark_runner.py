@@ -184,13 +184,14 @@ def run_benchmark(
     persist: bool = False, database_path: Path | str = DEFAULT_BENCHMARK_DB_PATH,
     artifact_dir: Path | str = DEFAULT_ARTIFACT_DIR,
     clock: Callable[[], float] = perf_counter,
+    scoring_config_path: Path | str | None = None,
 ) -> dict[str, Any]:
     metadata = fixture["benchmark"]
     run_id = uuid.uuid4().hex
     started_at = datetime.now(timezone.utc).isoformat()
     selected_provider = str(getattr(provider, "provider_name", "unknown"))
     selected_model = str(getattr(provider, "model_name", "unknown"))
-    config = load_scoring_config()
+    config = load_scoring_config(scoring_config_path) if scoring_config_path else load_scoring_config()
     response: ResearchConversationResponse | None = None
     elapsed = 0.0
     try:
@@ -274,6 +275,7 @@ def run_benchmarks(
     prompt_version: str = DEFAULT_RCE_PROMPT_VERSION, persist: bool = False,
     database_path: Path | str = DEFAULT_BENCHMARK_DB_PATH,
     artifact_dir: Path | str = DEFAULT_ARTIFACT_DIR, resume: bool = False,
+    scoring_config_path: Path | str | None = None,
 ) -> list[dict[str, Any]]:
     completed: set[str] = set()
     if resume and persist and Path(database_path).exists():
@@ -285,6 +287,7 @@ def run_benchmarks(
         results.append(run_benchmark(
             fixture, provider, run_label=run_label, prompt_version=prompt_version,
             persist=persist, database_path=database_path, artifact_dir=artifact_dir,
+            scoring_config_path=scoring_config_path,
         ))
     return results
 

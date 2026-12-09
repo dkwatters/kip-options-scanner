@@ -102,6 +102,30 @@ Reference point: one scored v0.1 run on this question was taken before these cha
 
 Deferred to a separate challenger: different lenses per researcher (supply chain, revenue exposure, skeptic), so its effect can be measured on its own.
 
+## First scored comparison and what it revealed (2026-12-09)
+
+Same question (`ai-power-supply-chain`), same day, scoring v0.1:
+
+| Setup | Score | Cost | Time |
+| --- | --- | --- | --- |
+| Council v0.2 | 0.609 | $0.49 | 244 s |
+| Council v0.1 | 0.608 | $0.52 | 266 s |
+| GPT-5.4 mini alone | 0.603 | $0.04 | 50 s |
+| Claude Sonnet 5.5 alone | 0.489 | $0.22 | 115 s |
+| gpt-4.1-mini (Jul 13 baseline, older answer key) | 0.579 | about $0.01 | 34 s |
+
+Re-scoring the saved council record offline showed that scoring v0.1 is not a fair instrument for this comparison:
+
+1. **Validity penalizes long lists.** Only answer-key companies can count as valid, and the total is divided by every company returned. A 53-company answer scored 0.06.
+2. **Rationale is always 0.** It required a `role_summary` field that RCE never returns.
+3. **Categories need an exact name match.** "Grid and T&D equipment and services" did not count for "Grid construction".
+
+**Scoring v0.2** (`config/rce_benchmark_scoring_v0.2.json`, now the benchmark script's default; v0.1 is kept) fixes these three and leaves every weight and penalty unchanged. The same council answer scores 0.614 under v0.1 and 0.958 under v0.2. `scripts/rescore_rce_artifacts.py` re-scores any saved answer under both versions with no model calls.
+
+**Remaining limit, and the decision it forces.** 13 of the 17 answer keys hold four or fewer scored companies, usually the two or three obvious leaders. Under fair scoring, any reasonable answer gets close to the maximum, so the four-way comparison would mostly produce ties. **No full paid comparison will run until a discriminating measure is agreed.** Candidates, cheapest first: an error-rate check (live ticker lookup: unlisted, wrong or defunct names per answer), a blind human grade of the "start here" lists, and enriched answer keys for a few questions.
+
+The GPT seat moved from GPT-5.4 mini to GPT-5.4, the closest tier match to Claude Sonnet 5.5 (about +$0.10 per council question). All benchmark runs should now use `--persist`, so that any future scoring change can re-score them for free.
+
 ## Known limits and next steps
 
 - **Fact-check is format-only.** It does not confirm that a ticker is currently listed. Wiring `candidate_identity_validation` with a live security lookup (for example, Tradier) is the next fact-check step.
