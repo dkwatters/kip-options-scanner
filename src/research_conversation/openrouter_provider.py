@@ -38,7 +38,11 @@ OPENROUTER_API_KEY_ENV = "OPENROUTER_API_KEY"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_APP_TITLE = "Kip Research Council"
 LIVE_OPENROUTER_PROVIDER_VERIFICATION_MARKER = "LIVE_OPENROUTER_RCE_RESPONSE"
-DEFAULT_OPENROUTER_MAX_OUTPUT_TOKENS = 8000
+# Reasoning models spend part of this budget on hidden "thinking" before the visible
+# answer. 8,000 was too small in the first live run (2026-12-09): GPT-5.4 mini's JSON
+# was cut off and DeepSeek returned nothing. The per-question council cost cap still
+# bounds spend.
+DEFAULT_OPENROUTER_MAX_OUTPUT_TOKENS = 32000
 
 # Council members are matched by tier (mid-tier from each vendor) so that a
 # council win cannot simply be one stronger model carrying weaker ones.
@@ -223,8 +227,17 @@ class OpenRouterResearchConversationProvider:
                 self.model_name, record.input_tokens, record.output_tokens
             )
             record.cost_source = "list_price_estimate" if record.cost_usd is not None else "unknown"
+        finish_reason = _get(choices[0], "finish_reason") if choices else None
+        record.extra["finish_reason"] = finish_reason
+        if finish_reason == "length":
+            limit = self.max_output_tokens
+            record.error = (
+                f"Model stopped at the output limit ({limit} tokens, {record.reasoning_tokens} of them "
+                "spent thinking) before finishing its answer."
+            )
+            raise OpenRouterCallError(record.error, record)
         if not text:
-            record.error = "Model returned an empty message."
+            record.error = f"Model returned an empty message (finish_reason={finish_reason})."
             raise OpenRouterCallError(record.error, record)
         return str(text), record, raw
 
@@ -294,6 +307,7 @@ class OpenRouterResearchConversationProvider:
                 warnings=warnings,
             )
         except Exception as error:  # noqa: BLE001 - surfaced as a failed response, never mocked
+            failed_record = getattr(error, "record", None)
             response = ResearchConversationResponse(
                 metadata=ProviderMetadata(
                     provider_name=self.provider_name,
@@ -309,7 +323,21 @@ class OpenRouterResearchConversationProvider:
                     request.original_question
                 ),
                 confidence=None,
-                raw_response=None,
+                # Keep the failed call's usage so its cost still counts.
+                raw_response=(
+                    {
+                        "model": self.model_name,
+                        "usage": {
+                            "input_tokens": failed_record.input_tokens,
+                            "output_tokens": failed_record.output_tokens,
+                            "reasoning_tokens": failed_record.reasoning_tokens,
+                        },
+                        "estimated_cost_usd": failed_record.cost_usd,
+                        "call_records": [failed_record.as_dict()],
+                    }
+                    if failed_record is not None
+                    else None
+                ),
                 errors=[str(error)],
                 warnings=[],
             )

@@ -63,7 +63,8 @@ def _draft_payload(rows):
 class FakeOpenRouter:
     """Scripted stand-in for the OpenAI SDK pointed at OpenRouter."""
 
-    def __init__(self, *, failing=(), cost_per_call=0.01, report_cost=True, overrides=None):
+    def __init__(self, *, failing=(), cost_per_call=0.01, report_cost=True, overrides=None, truncated=()):
+        self.truncated = set(truncated)
         self.failing = set(failing)
         self.cost_per_call = cost_per_call
         self.report_cost = report_cost
@@ -98,7 +99,10 @@ class FakeOpenRouter:
         if self.report_cost:
             usage["cost"] = self.cost_per_call
         text = payload if isinstance(payload, str) else json.dumps(payload)
-        return {"choices": [{"message": {"content": text}}], "usage": usage}
+        if (model, role) in self.truncated:
+            usage["completion_tokens_details"] = {"reasoning_tokens": 450}
+            return {"choices": [{"message": {"content": text[:40]}, "finish_reason": "length"}], "usage": usage}
+        return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}], "usage": usage}
 
 
 def _council(client, **config):
@@ -271,6 +275,22 @@ class ResearchCouncilTest(unittest.TestCase):
         self.assertEqual(stage["members"]["deepseek"]["status"], "failed_kept_draft")
         # The failed call still spent tokens, so it still counts toward cost: 9 calls x $0.01.
         self.assertAlmostEqual(response.raw_response["estimated_cost_usd"], 0.09)
+
+
+class OutputLimitTest(unittest.TestCase):
+    def test_cut_off_draft_is_named_clearly_and_still_costs(self):
+        client = FakeOpenRouter(truncated={(GPT, "draft")})
+        response = _ask(_council(client))
+        self.assertFalse(response.errors)  # two researchers remain
+        record = response.raw_response["council_record"]
+        self.assertIn("output limit", record["stages"][0]["members"]["gpt"]["error"])
+        draft_calls = [c for c in record["calls"] if c.get("role") == "draft"]
+        self.assertEqual(len(draft_calls), 3)  # the cut-off call is still counted
+        self.assertEqual(sum(1 for c in draft_calls if c.get("finish_reason") == "length"), 1)
+
+    def test_default_output_limit_leaves_room_for_thinking(self):
+        provider = OpenRouterResearchConversationProvider(CLAUDE, client=FakeOpenRouter())
+        self.assertGreaterEqual(provider.max_output_tokens, 32000)
 
 
 class WiringTest(unittest.TestCase):
