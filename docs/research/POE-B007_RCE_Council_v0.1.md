@@ -1,4 +1,4 @@
-# POE-B007 — RCE Research Council v0.1
+# POE-B007 — RCE Research Council v0.1 → v0.2
 
 Status: implemented; offline automated acceptance PASS (scripted fake model responses). No live model call has been made. Live acceptance and the four-way benchmark comparison are pending an OpenRouter key and the product owner's go-ahead.
 
@@ -87,6 +87,20 @@ In the app: `RCE_PROVIDER=council` (or `council-no-critique`, or `openrouter` wi
 - the wiring: app factory, benchmark provider creation (key required, no mock), and a full `run_benchmark` scoring a council response with its own cost.
 
 Full suite, local Python 3.13: 606 passed, 2 failed. The 2 failures are in `tests/test_research_universe_streamlit.py` (manual-add flows). They fail identically on `main` at a876f91 before this branch and are unrelated to this change.
+
+## First live run and v0.2 changes (2026-12-09)
+
+The first live runs on `ai-power-supply-chain` found an 8,000-token output limit too small for reasoning models: GPT-5.4 mini's answer was cut off and DeepSeek returned nothing. The limit was raised to 32,000, and cut-off answers are now reported as such. The next run completed every stage: 38, 24 and 50 draft companies, a substantive critique round, all three researchers revised, a referee list of 53 companies, no errors, $0.47. Three weaknesses showed up, and v0.2 addresses them:
+
+| Weakness seen | v0.2 change |
+| --- | --- |
+| The referee kept 53 of about 55 companies: a merge, not a judgment. | The referee sorts companies into **core / adjacent / optional** tiers (matching the rubric's category weights), may leave weak fits out (recorded as `left_out`), and marks at most **10 "start here"** names. Code sorts the tiers, caps start-here, and places an invalid tier in optional with a warning. |
+| One reviewer suggested 21 additions to one list, which bloats lists. | The critique is capped at **5 adds and 5 removes per reviewed list**, and every item needs a reason. Code enforces this; dropped extras are recorded as a warning. |
+| Most "3 of 3" agreement came from researchers adopting each other's suggestions. | **Independent agreement** (counted on the fact-checked drafts, before the critique) is recorded alongside agreement after the critique. The referee sees both and is told independent agreement is stronger evidence. |
+
+Reference point: one scored v0.1 run on this question was taken before these changes, so v0.1 and v0.2 can be compared on it.
+
+Deferred to a separate challenger: different lenses per researcher (supply chain, revenue exposure, skeptic), so its effect can be measured on its own.
 
 ## Known limits and next steps
 

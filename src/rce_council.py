@@ -4,15 +4,19 @@ Flow for one research question (see docs/research/POE-B007_RCE_Council_v0.1.md):
 
 1. Draft      - each researcher agent answers independently with the standard RCE
                 prompt (parallel).
-2. Critique   - each researcher reviews the OTHER researchers' lists (optional).
+2. Critique   - each researcher reviews the OTHER researchers' lists (optional), at
+                most 5 adds and 5 removes per list, each with a reason.
 3. Revise     - each researcher fixes its own list once, given the critiques aimed
                 at it. Skipped when the critiques suggest no changes.
 4. Fact-check - deterministic rules, not AI: drop malformed or missing tickers and
                 duplicates; annotate the rest with the existing entity validation.
-5. Agreement  - deterministic count of how many researchers named each ticker.
-6. Referee    - a separate agent ranks the combined candidates. It may only use
-                companies that some researcher named; agreement counts are computed
-                by code and cannot be altered by the referee.
+5. Agreement  - deterministic counts of how many researchers named each ticker, both
+                independently (drafts, before the critique) and after the critique.
+6. Referee    - a separate agent judges the combined candidates: it sorts them into
+                core / adjacent / optional tiers, may leave weak fits out, and marks
+                at most 10 "start here" names. It may only use companies that some
+                researcher named; agreement counts are computed by code and cannot be
+                altered by the referee.
 
 The council implements the same ``interpret`` protocol as every RCE provider, so the
 app and the benchmark runner can use it without special handling. There is no mock
@@ -42,7 +46,10 @@ from src.research_conversation import (
 
 
 COUNCIL_PROVIDER_NAME = "council"
-COUNCIL_VERSION = "rce-council-v0.1"
+COUNCIL_VERSION = "rce-council-v0.2"
+MAX_CRITIQUE_ITEMS = 5          # per reviewed list, for each of "add" and "remove"
+MAX_START_HERE = 10             # referee's "start here" shortlist
+COUNCIL_TIERS = ("core", "adjacent", "optional")
 LIVE_COUNCIL_VERIFICATION_MARKER = "LIVE_RCE_COUNCIL_RESPONSE"
 DEFAULT_COUNCIL_MAX_COST_USD = 1.00
 MIN_SUCCESSFUL_MEMBERS = 2
@@ -50,9 +57,9 @@ RATIONALE_PREVIEW_CHARS = 200
 
 CRITIC_SYSTEM_PROMPT = """You are a researcher agent on a research council. You already produced your own candidate list for this research question. Now review the OTHER members' candidate lists for the same question.
 
-For each list, flag only what you are confident about:
-- remove: candidates that are off-topic for the question, not publicly traded, defunct, acquired, or listed under a wrong ticker.
-- add: important companies clearly missing from that list.
+For each list, flag only what you are confident about, and give a one-line reason for every item:
+- remove: at most 5 candidates that are off-topic for the question, not publicly traded, defunct, acquired, or listed under a wrong ticker.
+- add: at most 5 important companies clearly missing from that list. Prefer the most important omissions; do not pad.
 
 Be specific and brief. Do not give buy, sell or hold advice.
 Respond with one JSON object only, in this shape:
@@ -66,15 +73,22 @@ Respond with one JSON object only, in this shape:
 
 REFEREE_SYSTEM_PROMPT = """You are the referee agent for a research council. You did not write any of the candidate lists. Combine the members' final lists into one ranked research universe for the research question.
 
-Rules:
+Your job is to judge, not to merge. Rules:
 - Only use companies that appear in at least one member list. Never add a new company.
-- Rank by how central each company is to the question. Agreement between members is strong evidence; include a company named by only one member only if it clearly belongs.
+- Put every company you keep in one tier:
+  - core: the question is mainly about this company's business.
+  - adjacent: clearly involved, but the theme is a smaller part of its business.
+  - optional: a loose or speculative fit.
+- Leave out companies that do not belong. You do not have to keep every company.
+- Rank companies within each tier by how central they are to the question.
+- Mark at most 10 companies as start_here: the best first places to research.
+- Two agreement counts are given. "independent" counts members that named a company before seeing each other's lists; "after_critique" counts them after the critique round. Independent agreement is stronger evidence, because agreement after the critique can come from persuasion.
 - Write one short inclusion_rationale for each company you keep.
 - List unresolved disagreements: companies the members clearly disagreed about.
 - Do not give buy, sell or hold advice.
 
 Respond with one JSON object only, in this shape:
-{"ranked_candidates": [{"ticker": "...", "company_name": "...", "subdomain": "...", "inclusion_rationale": "...", "confidence": 0.0}], "unresolved_disagreements": [{"ticker": "...", "summary": "..."}], "summary": "..."}"""
+{"ranked_candidates": [{"ticker": "...", "company_name": "...", "subdomain": "...", "tier": "core", "start_here": true, "inclusion_rationale": "...", "confidence": 0.0}], "unresolved_disagreements": [{"ticker": "...", "summary": "..."}], "summary": "..."}"""
 
 
 class CouncilAgent(Protocol):
@@ -302,6 +316,9 @@ class ResearchCouncil:
             )
         active = [member for member in self.members if member.label in drafts]
         final_lists = {label: list(rows) for label, rows in draft_lists.items()}
+        # Agreement before anyone has seen another list: the honest confidence signal.
+        independent = count_agreement({label: fact_check_candidates(rows)[0] for label, rows in draft_lists.items()})
+        ledger["independent_agreement"] = independent
 
         # 2-3. Critique round, then each researcher fixes its own list once.
         if not self.config.critique_enabled:
@@ -337,7 +354,7 @@ class ResearchCouncil:
             raise CouncilError(
                 f"Cost cap of ${self.config.max_cost_usd:.2f} reached before the referee; run stopped."
             )
-        final = self._referee(request, checked, agreement, ledger)
+        final = self._referee(request, checked, agreement, independent, ledger)
 
         primary = drafts[active[0].label]
         structured = copy.deepcopy(primary.structured_response)
@@ -356,6 +373,9 @@ class ResearchCouncil:
             "members": ledger["members"],
             "referee": ledger["referee"],
             "agreement": agreement,
+            "independent_agreement": independent,
+            "tier_counts": {tier: sum(1 for row in final if row.get("council_tier") == tier) for tier in COUNCIL_TIERS},
+            "start_here": [row["ticker"] for row in final if row.get("start_here")],
             "unresolved_disagreements": ledger.get("unresolved_disagreements", []),
             "referee_summary": ledger.get("referee_summary", ""),
             "stop_reasons": ledger["stop_reasons"],
@@ -397,11 +417,19 @@ class ResearchCouncil:
                 target = str(review.get("member") or "")
                 if target not in feedback or target == member.label:
                     continue
+                removes = [r for r in review.get("remove") or [] if isinstance(r, dict) and r.get("ticker") and r.get("reason")]
+                adds = [a for a in review.get("add") or [] if isinstance(a, dict) and a.get("ticker") and a.get("reason")]
                 item = {
                     "from": member.label,
-                    "remove": [r for r in review.get("remove") or [] if isinstance(r, dict) and r.get("ticker")],
-                    "add": [a for a in review.get("add") or [] if isinstance(a, dict) and a.get("ticker")],
+                    "remove": removes[:MAX_CRITIQUE_ITEMS],
+                    "add": adds[:MAX_CRITIQUE_ITEMS],
                 }
+                trimmed = max(0, len(removes) - MAX_CRITIQUE_ITEMS) + max(0, len(adds) - MAX_CRITIQUE_ITEMS)
+                if trimmed:
+                    ledger["warnings"].append(
+                        f"Researcher {member.label} suggested {trimmed} more change(s) to {target}'s list than the cap of "
+                        f"{MAX_CRITIQUE_ITEMS} adds and {MAX_CRITIQUE_ITEMS} removes; the extras were dropped."
+                    )
                 feedback[target].append(item)
                 given.append({"to": target, "remove": len(item["remove"]), "add": len(item["add"])})
             stage["members"][member.label] = {"status": "ok", "reviews": given}
@@ -466,13 +494,20 @@ class ResearchCouncil:
         request: ResearchConversationRequest,
         checked: dict[str, list[dict[str, Any]]],
         agreement: dict[str, list[str]],
+        independent: dict[str, list[str]],
         ledger: dict[str, Any],
     ) -> list[dict[str, Any]]:
         member_count = len(checked)
         user = json.dumps({
             "research_question": request.original_question,
             "member_lists": {label: _compact(rows) for label, rows in checked.items()},
-            "agreement_counts": {t: f"{len(labels)} of {member_count}" for t, labels in agreement.items()},
+            "agreement_counts": {
+                t: {
+                    "independent": f"{len(independent.get(t, []))} of {member_count}",
+                    "after_critique": f"{len(labels)} of {member_count}",
+                }
+                for t, labels in agreement.items()
+            },
         })
         try:
             parsed, record = self.referee.complete_json(REFEREE_SYSTEM_PROMPT, user, role="referee")
@@ -489,6 +524,7 @@ class ResearchCouncil:
                 by_ticker.setdefault(row["ticker"], row)
         final: list[dict[str, Any]] = []
         invented: list[str] = []
+        missing_tier: list[str] = []
         seen: set[str] = set()
         for raw in parsed.get("ranked_candidates") or []:
             if not isinstance(raw, dict):
@@ -503,13 +539,38 @@ class ResearchCouncil:
             source = by_ticker[ticker]
             row = _normalize_candidate({**source, **{k: v for k, v in raw.items() if v not in (None, "")}})
             row["ticker"] = ticker
+            tier = str(raw.get("tier") or "").strip().casefold()
+            if tier not in COUNCIL_TIERS:
+                missing_tier.append(ticker)
+                tier = "optional"
+            row["council_tier"] = tier
+            row["start_here"] = raw.get("start_here") is True
             row["agreed_by"] = agreement[ticker]
             row["agreement_count"] = len(agreement[ticker])
             row["agreement_label"] = f"{len(agreement[ticker])} of {member_count}"
-            row["council_rank"] = len(final) + 1
+            row["independent_agreed_by"] = independent.get(ticker, [])
+            row["independent_agreement_count"] = len(independent.get(ticker, []))
+            row["independent_agreement_label"] = f"{len(independent.get(ticker, []))} of {member_count}"
             if row["agreement_count"] == 1:
                 row["council_flag"] = "named_by_one_member"
             final.append(row)
+        # Tiers first (core, adjacent, optional), the referee's order within each tier.
+        final.sort(key=lambda row: COUNCIL_TIERS.index(row["council_tier"]))
+        starred = 0
+        for position, row in enumerate(final, start=1):
+            row["council_rank"] = position
+            if row["start_here"]:
+                starred += 1
+                if starred > MAX_START_HERE:
+                    row["start_here"] = False
+        if starred > MAX_START_HERE:
+            ledger["warnings"].append(
+                f"Referee marked {starred} companies as start_here; only the first {MAX_START_HERE} were kept."
+            )
+        if missing_tier:
+            ledger["warnings"].append(
+                "Referee gave no valid tier for: " + ", ".join(missing_tier) + "; they were placed in optional."
+            )
         if invented:
             ledger["warnings"].append(
                 "Referee proposed companies no researcher named; they were removed: " + ", ".join(invented)
@@ -529,6 +590,8 @@ class ResearchCouncil:
         ledger["stages"].append({
             "stage": "referee",
             "kept": len(final),
+            "left_out": sorted(set(agreement) - seen),
+            "tier_counts": {tier: sum(1 for row in final if row["council_tier"] == tier) for tier in COUNCIL_TIERS},
             "removed_invented": invented,
             "omitted_unanimous": omitted_unanimous,
         })

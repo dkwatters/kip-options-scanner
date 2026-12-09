@@ -47,9 +47,15 @@ REVISIONS = {
     DEEPSEEK: {"candidate_securities": [_row("VRT", "Vertiv"), _row("CEG", "Constellation Energy"), _row("ETN", "Eaton")],
                "accepted": ["remove ZZZZ", "add ETN"], "rejected": []},
 }
+def _ref(ticker, name, tier, start=False):
+    return {**_row(ticker, name), "tier": tier, "start_here": start}
+
+
 REFEREE_REPLY = {
-    "ranked_candidates": [_row("VRT", "Vertiv"), _row("ETN", "Eaton"), _row("GEV", "GE Vernova"),
-                          _row("NVDA", "Nvidia"), _row("CEG", "Constellation Energy")],
+    # Deliberately out of tier order: code must sort core, adjacent, optional.
+    "ranked_candidates": [_ref("CEG", "Constellation Energy", "adjacent"), _ref("VRT", "Vertiv", "core", True),
+                          _ref("NVDA", "Nvidia", "core"), _ref("GEV", "GE Vernova", "optional"),
+                          _ref("ETN", "Eaton", "core", True)],
     "unresolved_disagreements": [{"ticker": "CEG", "summary": "GPT left it out."}],
     "summary": "Power equipment leads; utilities are adjacent.",
 }
@@ -199,10 +205,17 @@ class ResearchCouncilTest(unittest.TestCase):
         self.assertEqual(artifact["provider_verification_marker"], LIVE_COUNCIL_VERIFICATION_MARKER)
 
         final = artifact["candidate_securities"]
-        self.assertEqual([r["ticker"] for r in final], ["VRT", "ETN", "GEV", "CEG"])  # NVDA invented, removed
+        # NVDA invented and removed; tiers sorted core > adjacent > optional, referee order within a tier.
+        self.assertEqual([r["ticker"] for r in final], ["VRT", "ETN", "CEG", "GEV"])
+        self.assertEqual([r["council_tier"] for r in final], ["core", "core", "adjacent", "optional"])
         labels = {r["ticker"]: r["agreement_label"] for r in final}
         self.assertEqual(labels, {"VRT": "3 of 3", "ETN": "3 of 3", "GEV": "2 of 3", "CEG": "2 of 3"})
+        # Independent agreement counts drafts only: ETN and GEV gained support in the critique round.
+        independent = {r["ticker"]: r["independent_agreement_label"] for r in final}
+        self.assertEqual(independent, {"VRT": "3 of 3", "ETN": "2 of 3", "GEV": "1 of 3", "CEG": "2 of 3"})
         self.assertEqual([r["council_rank"] for r in final], [1, 2, 3, 4])
+        self.assertEqual(artifact["council"]["start_here"], ["VRT", "ETN"])
+        self.assertEqual(artifact["council"]["tier_counts"], {"core": 2, "adjacent": 1, "optional": 1})
 
         record = response.raw_response["council_record"]
         self.assertEqual([s["stage"] for s in record["stages"]],
@@ -291,6 +304,37 @@ class OutputLimitTest(unittest.TestCase):
     def test_default_output_limit_leaves_room_for_thinking(self):
         provider = OpenRouterResearchConversationProvider(CLAUDE, client=FakeOpenRouter())
         self.assertGreaterEqual(provider.max_output_tokens, 32000)
+
+
+class JudgingTest(unittest.TestCase):
+    def test_critique_is_capped_and_needs_reasons(self):
+        many = [{"ticker": f"A{i}", "company_name": f"Co {i}", "reason": "missing"} for i in range(8)]
+        unreasoned = [{"ticker": "VRT"}]
+        overrides = {(CLAUDE, "critique"): {"reviews": [{"member": "gpt", "add": many, "remove": unreasoned}]}}
+        response = _ask(_council(FakeOpenRouter(overrides=overrides)))
+        stage = next(s for s in response.raw_response["council_record"]["stages"] if s["stage"] == "critique")
+        from_claude = [item for item in stage["feedback"]["gpt"] if item["from"] == "claude"][0]
+        self.assertEqual(len(from_claude["add"]), 5)
+        self.assertEqual(from_claude["remove"], [])  # no reason given, dropped
+        self.assertTrue(any("cap of 5" in w for w in response.warnings))
+
+    def test_referee_may_leave_companies_out_and_bad_tiers_become_optional(self):
+        reply = {"ranked_candidates": [_ref("VRT", "Vertiv", "core", True), _ref("ETN", "Eaton", "essential")]}
+        response = _ask(_council(FakeOpenRouter(overrides={(REFEREE, "referee"): reply})))
+        self.assertFalse(response.errors)
+        final = response.structured_response["candidate_securities"]
+        self.assertEqual([(r["ticker"], r["council_tier"]) for r in final], [("VRT", "core"), ("ETN", "optional")])
+        referee_stage = response.raw_response["council_record"]["stages"][-1]
+        self.assertEqual(referee_stage["left_out"], ["CEG", "GEV"])
+        self.assertTrue(any("no valid tier" in w for w in response.warnings))
+
+    def test_start_here_is_capped_at_ten(self):
+        tickers = [f"T{i}" for i in range(12)]
+        drafts = {(m, "draft"): _draft_payload([_row(t, f"Co {t}") for t in tickers]) for m in (CLAUDE, GPT, DEEPSEEK)}
+        reply = {"ranked_candidates": [_ref(t, f"Co {t}", "core", True) for t in tickers]}
+        overrides = {**drafts, (REFEREE, "referee"): reply}
+        response = _ask(_council(FakeOpenRouter(overrides=overrides), critique_enabled=False))
+        self.assertEqual(len(response.structured_response["council"]["start_here"]), 10)
 
 
 class WiringTest(unittest.TestCase):

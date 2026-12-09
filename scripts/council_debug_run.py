@@ -78,13 +78,19 @@ def main() -> int:
                 removed = [f"{r.get('ticker')} ({r.get('reason')})" for r in info["removed"]]
                 print(f"[fact-check] {label:9} kept {info['kept']:3}  removed {removed}")
         elif name == "referee":
-            print(f"[referee]    kept {stage['kept']}  invented-removed {stage['removed_invented']}  "
-                  f"left-out-unanimous {stage['omitted_unanimous']}")
+            print(f"[referee]    kept {stage['kept']}  tiers {stage.get('tier_counts')}  left out {len(stage.get('left_out', []))}  "
+                  f"invented-removed {stage['removed_invented']}  left-out-unanimous {stage['omitted_unanimous']}")
     final = (response.structured_response or {}).get("candidate_securities") or []
     if final:
-        print("\nFinal ranking:")
+        print("\nFinal ranking (agreement: independent / after critique; * = start here):")
+        tier = None
         for row in final:
-            print(f"  {row.get('council_rank', '?'):>2}. {row.get('ticker'):6} {row.get('agreement_label', ''):7} {row.get('company_name')}")
+            if row.get("council_tier") != tier:
+                tier = row.get("council_tier")
+                print(f"  -- {str(tier).upper()} --")
+            star = "*" if row.get("start_here") else " "
+            agree = f"{row.get('independent_agreement_label', '?')} / {row.get('agreement_label', '?')}"
+            print(f"  {row.get('council_rank', '?'):>2}.{star} {row.get('ticker'):8} {agree:14} {row.get('company_name')}")
     print(f"\nStop reasons: {record.get('stop_reasons')}")
     print(f"Errors:   {response.errors or 'none'}")
     print(f"Warnings: {response.warnings or 'none'}")
