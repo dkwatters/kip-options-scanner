@@ -204,7 +204,9 @@ def run_benchmark(
         response = with_rce_diagnostics(response, selected_provider_name=selected_provider)
         schema_valid, provider_valid = _validate_response(response, selected_provider)
         if not schema_valid:
-            raise BenchmarkProviderError("RCE response failed parser/schema validation.")
+            details = list(response.errors) + [w for w in response.warnings if "failed" in w.casefold()]
+            suffix = (" Provider said: " + " | ".join(details[:4])) if details else ""
+            raise BenchmarkProviderError("RCE response failed parser/schema validation." + suffix)
         if response.has_errors:
             raise BenchmarkProviderError("; ".join(response.errors))
         if not provider_valid:

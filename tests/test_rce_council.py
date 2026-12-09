@@ -274,6 +274,14 @@ class ResearchCouncilTest(unittest.TestCase):
 
 
 class WiringTest(unittest.TestCase):
+    def test_benchmark_failure_shows_the_real_provider_error(self):
+        fixture = load_all_fixtures(DEFAULT_FIXTURE_DIR)[0]
+        failing = FakeOpenRouter(failing={CLAUDE, GPT, DEEPSEEK})
+        result = run_benchmark(fixture, _council(failing), run_label="council-offline-failure")
+        self.assertEqual(result["run_status"], "failed")
+        self.assertIn("at least 2", result["error_message"])
+        self.assertIn("upstream error", result["error_message"])
+
     def test_app_factory_builds_council_and_variants(self):
         env = {"RCE_PROVIDER": "council", "OPENROUTER_API_KEY": "test-key"}
         council = create_research_conversation_provider(env)
