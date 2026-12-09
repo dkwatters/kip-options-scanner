@@ -119,6 +119,9 @@ def main(argv: list[str] | None = None) -> int:
     except BenchmarkProviderError as error:
         print(f"Provider validation failed: {error}", file=sys.stderr)
         return 2
+    if hasattr(provider, "progress"):
+        provider.progress = lambda message: print("  ..." + message, file=sys.stderr, flush=True)
+        print("Running the council; each question usually takes 3-5 minutes.", file=sys.stderr, flush=True)
     results = run_benchmarks(
         fixtures, provider, run_label=args.label, prompt_version=args.prompt_version,
         persist=args.persist, database_path=args.database, artifact_dir=args.artifact_dir,

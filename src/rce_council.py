@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
@@ -186,15 +187,55 @@ def fact_check_candidates(candidates: list[dict[str, Any]]) -> tuple[list[dict[s
     return kept, removed
 
 
+_NAME_SUFFIXES = {
+    "inc", "incorporated", "corp", "corporation", "co", "company", "plc", "sa", "se", "ag", "nv",
+    "ltd", "limited", "holdings", "holding", "group", "spa", "the", "adr", "international",
+}
+
+
+def company_key(name: Any) -> str:
+    """Normalized company name, so one company listed under two tickers matches.
+
+    "ABB Ltd (ADR)" and "ABB" both become "abb"; "Eaton Corporation plc" and "Eaton"
+    both become "eaton". Different companies such as Siemens and Siemens Energy stay apart.
+    """
+    text = re.sub(r"[^a-z0-9 ]+", " ", str(name or "").casefold().replace("s.p.a.", "spa"))
+    words = [word for word in text.split() if word not in _NAME_SUFFIXES]
+    return " ".join(words)
+
+
+def ticker_identities(member_lists: dict[str, list[dict[str, Any]]]) -> dict[str, str]:
+    """Ticker -> identity. Tickers whose company names normalize the same share an identity."""
+    parent: dict[str, str] = {}
+
+    def find(node: str) -> str:
+        while parent.setdefault(node, node) != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    for rows in member_lists.values():
+        for row in rows:
+            ticker = _ticker(row.get("ticker"))
+            if not ticker:
+                continue
+            find("t:" + ticker)
+            key = company_key(row.get("company_name"))
+            if key:
+                parent[find("t:" + ticker)] = find("n:" + key)
+    return {node[2:]: find(node) for node in list(parent) if node.startswith("t:")}
+
+
 def count_agreement(member_lists: dict[str, list[dict[str, Any]]]) -> dict[str, list[str]]:
-    """Ticker -> sorted list of member labels that named it."""
-    agreement: dict[str, set[str]] = {}
+    """Ticker -> sorted member labels that named that company (under any of its tickers)."""
+    identity = ticker_identities(member_lists)
+    by_identity: dict[str, set[str]] = {}
     for label, rows in member_lists.items():
         for row in rows:
             ticker = _ticker(row.get("ticker"))
             if ticker:
-                agreement.setdefault(ticker, set()).add(label)
-    return {ticker: sorted(labels) for ticker, labels in agreement.items()}
+                by_identity.setdefault(identity[ticker], set()).add(label)
+    return {ticker: sorted(by_identity[ident]) for ticker, ident in identity.items()}
 
 
 class ResearchCouncil:
@@ -208,6 +249,7 @@ class ResearchCouncil:
         referee: CouncilAgent,
         config: CouncilConfig | None = None,
         clock: Callable[[], float] | None = None,
+        progress: Callable[[str], None] | None = None,
     ):
         if len(members) < MIN_SUCCESSFUL_MEMBERS:
             raise ValueError(f"A council needs at least {MIN_SUCCESSFUL_MEMBERS} researcher agents.")
@@ -218,18 +260,44 @@ class ResearchCouncil:
         self.referee = referee
         self.config = config or CouncilConfig()
         self._clock = clock
+        # Optional live status lines ("[draft] claude done (110s)"); scripts print them.
+        self.progress = progress
         mode = "" if self.config.critique_enabled else "|no-critique"
         self.model_name = (
             f"council:{'+'.join(labels)}>referee:{referee.label}{mode}"
         )
 
     # -- helpers --------------------------------------------------------------------
-    def _map(self, fn: Callable[[Any], Any], items: list[Any]) -> list[tuple[Any, Exception | None]]:
-        def safe(item: Any) -> tuple[Any, Exception | None]:
+    def _say(self, message: str) -> None:
+        if self.progress is not None:
             try:
-                return fn(item), None
+                self.progress(message)
+            except Exception:  # noqa: BLE001 - status output must never break a run
+                pass
+
+    def _now(self) -> float:
+        if self._clock is not None:
+            return self._clock()
+        from time import perf_counter
+
+        return perf_counter()
+
+    def _map(
+        self, fn: Callable[[Any], Any], items: list[Any], stage: str = "step"
+    ) -> list[tuple[Any, Exception | None]]:
+        if items:
+            self._say(f"[{stage}] started: {', '.join(getattr(i, 'label', '?') for i in items)}")
+
+        def safe(item: Any) -> tuple[Any, Exception | None]:
+            started = self._now()
+            label = getattr(item, "label", "?")
+            try:
+                result = fn(item)
             except Exception as error:  # noqa: BLE001 - every failure is recorded
+                self._say(f"[{stage}] {label} failed after {self._now() - started:.0f}s: {error}")
                 return None, error
+            self._say(f"[{stage}] {label} done ({self._now() - started:.0f}s)")
+            return result, None
 
         if not self.config.parallel or len(items) <= 1:
             return [safe(item) for item in items]
@@ -281,7 +349,7 @@ class ResearchCouncil:
         # 1. Draft: every researcher answers on its own.
         drafts: dict[str, ResearchConversationResponse] = {}
         draft_lists: dict[str, list[dict[str, Any]]] = {}
-        results = self._map(lambda member: member.interpret(request), self.members)
+        results = self._map(lambda member: member.interpret(request), self.members, "draft")
         stage = {"stage": "draft", "members": {}}
         for member, (response, error) in zip(self.members, results):
             if response is not None:
@@ -399,7 +467,7 @@ class ResearchCouncil:
 
         feedback: dict[str, list[dict[str, Any]]] = {member.label: [] for member in active}
         stage = {"stage": "critique", "members": {}}
-        for member, (result, error) in zip(active, self._map(critique, active)):
+        for member, (result, error) in zip(active, self._map(critique, active, "critique")):
             if error is not None:
                 record = getattr(error, "record", None)
                 stage["members"][member.label] = {"status": "failed", "error": f"{type(error).__name__}: {error}"}
@@ -460,7 +528,7 @@ class ResearchCouncil:
         for member in active:
             if member not in to_revise:
                 stage["members"][member.label] = {"status": "unchanged", "reason": "no_feedback"}
-        for member, (result, error) in zip(to_revise, self._map(revise, to_revise)):
+        for member, (result, error) in zip(to_revise, self._map(revise, to_revise, "revise")):
             if error is not None:
                 record = getattr(error, "record", None)
                 if record is not None:
@@ -509,8 +577,11 @@ class ResearchCouncil:
                 for t, labels in agreement.items()
             },
         })
+        self._say(f"[referee] started: {self.referee.label} judging {len(agreement)} tickers")
+        started = self._now()
         try:
             parsed, record = self.referee.complete_json(REFEREE_SYSTEM_PROMPT, user, role="referee")
+            self._say(f"[referee] done ({self._now() - started:.0f}s)")
         except Exception as error:  # noqa: BLE001
             record = getattr(error, "record", None)
             if record is not None:
@@ -525,6 +596,8 @@ class ResearchCouncil:
         final: list[dict[str, Any]] = []
         invented: list[str] = []
         missing_tier: list[str] = []
+        identity = ticker_identities(checked)
+        seen_identities: set[str] = set()
         seen: set[str] = set()
         for raw in parsed.get("ranked_candidates") or []:
             if not isinstance(raw, dict):
@@ -533,8 +606,9 @@ class ResearchCouncil:
             if ticker not in agreement:
                 invented.append(ticker or "(blank)")
                 continue
-            if ticker in seen:
+            if identity[ticker] in seen_identities:
                 continue
+            seen_identities.add(identity[ticker])
             seen.add(ticker)
             source = by_ticker[ticker]
             row = _normalize_candidate({**source, **{k: v for k, v in raw.items() if v not in (None, "")}})
@@ -575,9 +649,11 @@ class ResearchCouncil:
             ledger["warnings"].append(
                 "Referee proposed companies no researcher named; they were removed: " + ", ".join(invented)
             )
-        omitted_unanimous = sorted(
-            t for t, labels in agreement.items() if len(labels) == member_count and t not in seen
-        )
+        omitted_by_identity: dict[str, str] = {}
+        for t, labels in agreement.items():
+            if len(labels) == member_count and identity[t] not in seen_identities:
+                omitted_by_identity.setdefault(identity[t], t)
+        omitted_unanimous = sorted(omitted_by_identity.values())
         if omitted_unanimous:
             ledger["warnings"].append(
                 "Referee left out companies every researcher named: " + ", ".join(omitted_unanimous)
@@ -590,7 +666,7 @@ class ResearchCouncil:
         ledger["stages"].append({
             "stage": "referee",
             "kept": len(final),
-            "left_out": sorted(set(agreement) - seen),
+            "left_out": sorted(t for t in agreement if identity[t] not in seen_identities),
             "tier_counts": {tier: sum(1 for row in final if row["council_tier"] == tier) for tier in COUNCIL_TIERS},
             "removed_invented": invented,
             "omitted_unanimous": omitted_unanimous,
@@ -640,6 +716,7 @@ def build_default_council(
     max_cost_usd: float = DEFAULT_COUNCIL_MAX_COST_USD,
     member_models: dict[str, str] | None = None,
     client: Any | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> ResearchCouncil:
     """Claude + GPT + DeepSeek researchers through OpenRouter, Claude Sonnet referee by default."""
     from src.research_conversation.openrouter_provider import (
@@ -660,4 +737,5 @@ def build_default_council(
         members,
         referee,
         CouncilConfig(critique_enabled=critique_enabled, max_cost_usd=max_cost_usd),
+        progress=progress,
     )

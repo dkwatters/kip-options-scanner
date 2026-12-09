@@ -53,7 +53,11 @@ def main() -> int:
         question = matches[0]["benchmark"]["research_question"]
         context = {"benchmark_id": args.benchmark}
 
-    council = build_default_council(key, critique_enabled=not args.no_critique)
+    council = build_default_council(
+        key, critique_enabled=not args.no_critique,
+        progress=lambda message: print("  ..." + message, file=sys.stderr, flush=True),
+    )
+    print("Running the council; this usually takes 3-5 minutes.", file=sys.stderr, flush=True)
     response = council.interpret(ResearchConversationRequest(original_question=question, context=context))
     response = with_rce_diagnostics(apply_research_launch_policy(response), selected_provider_name="council")
     raw = response.raw_response or {}

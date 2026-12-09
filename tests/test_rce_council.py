@@ -337,6 +337,41 @@ class JudgingTest(unittest.TestCase):
         self.assertEqual(len(response.structured_response["council"]["start_here"]), 10)
 
 
+class IdentityAndProgressTest(unittest.TestCase):
+    def test_same_company_under_two_tickers_counts_once(self):
+        agreement = count_agreement({
+            "a": [_row("ABBNY", "ABB Ltd (ADR)")],
+            "b": [_row("ABB", "ABB")],
+            "c": [_row("SIEGY", "Siemens AG"), _row("SMNEY", "Siemens Energy (ADR)")],
+        })
+        self.assertEqual(agreement["ABB"], ["a", "b"])
+        self.assertEqual(agreement["ABBNY"], ["a", "b"])
+        self.assertEqual(agreement["SIEGY"], ["c"])  # Siemens and Siemens Energy stay apart
+        self.assertEqual(agreement["SMNEY"], ["c"])
+
+    def test_referee_cannot_list_one_company_twice(self):
+        drafts = {
+            (CLAUDE, "draft"): _draft_payload([_row("ABBNY", "ABB Ltd (ADR)"), _row("VRT", "Vertiv")]),
+            (GPT, "draft"): _draft_payload([_row("ABB", "ABB"), _row("VRT", "Vertiv")]),
+            (DEEPSEEK, "draft"): _draft_payload([_row("ABB", "ABB Ltd"), _row("VRT", "Vertiv")]),
+        }
+        reply = {"ranked_candidates": [_ref("ABB", "ABB", "core"), _ref("ABBNY", "ABB", "core"), _ref("VRT", "Vertiv", "core")]}
+        response = _ask(_council(FakeOpenRouter(overrides={**drafts, (REFEREE, "referee"): reply}), critique_enabled=False))
+        final = response.structured_response["candidate_securities"]
+        self.assertEqual([r["ticker"] for r in final], ["ABB", "VRT"])
+        self.assertEqual(final[0]["agreement_label"], "3 of 3")
+        self.assertEqual(response.raw_response["council_record"]["stages"][-1]["omitted_unanimous"], [])
+
+    def test_progress_lines_report_each_step(self):
+        lines = []
+        council = _council(FakeOpenRouter())
+        council.progress = lines.append
+        _ask(council)
+        self.assertIn("[draft] started: claude, gpt, deepseek", lines)
+        self.assertTrue(any(line.startswith("[draft] claude done") for line in lines))
+        self.assertTrue(any(line.startswith("[referee] done") for line in lines))
+
+
 class WiringTest(unittest.TestCase):
     def test_benchmark_failure_shows_the_real_provider_error(self):
         fixture = load_all_fixtures(DEFAULT_FIXTURE_DIR)[0]
