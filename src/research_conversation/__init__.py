@@ -1029,13 +1029,14 @@ def create_research_conversation_provider(
             api_key=environment.get(OPENROUTER_API_KEY_ENV),
         )
 
-    if provider_name in {"council", "council-no-critique"}:
+    if provider_name in {"council", "council-no-critique", "council-lenses"}:
         from src.rce_council import DEFAULT_COUNCIL_MAX_COST_USD, build_default_council
         from src.research_conversation.openrouter_provider import OPENROUTER_API_KEY_ENV
 
         return build_default_council(
             environment.get(OPENROUTER_API_KEY_ENV),
-            critique_enabled=provider_name == "council",
+            critique_enabled=provider_name != "council-no-critique",
+            lenses=provider_name == "council-lenses",
             referee_model=environment.get(RCE_COUNCIL_REFEREE_MODEL_ENV) or None,
             max_cost_usd=float(
                 environment.get(RCE_COUNCIL_MAX_COST_ENV) or DEFAULT_COUNCIL_MAX_COST_USD

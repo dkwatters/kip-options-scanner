@@ -34,8 +34,8 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--persist", action="store_true", help="Persist run rows and raw/parsed artifacts")
     parser.add_argument(
         "--provider",
-        choices=("openai", "openrouter", "council", "council-no-critique", "mock"),
-        help="council and council-no-critique use OpenRouter (OPENROUTER_API_KEY)",
+        choices=("openai", "openrouter", "council", "council-no-critique", "council-lenses", "mock"),
+        help="council, council-no-critique and council-lenses use OpenRouter (OPENROUTER_API_KEY)",
     )
     parser.add_argument(
         "--model",

@@ -157,6 +157,7 @@ class OpenRouterResearchConversationProvider:
         max_output_tokens: int | None = DEFAULT_OPENROUTER_MAX_OUTPUT_TOKENS,
         label: str | None = None,
         clock: Any | None = None,
+        lens: str | None = None,
     ):
         if not model_name:
             raise ValueError("An OpenRouter model id is required, e.g. anthropic/claude-sonnet-5.5.")
@@ -166,6 +167,8 @@ class OpenRouterResearchConversationProvider:
         self.max_output_tokens = max_output_tokens
         self.label = label or model_name
         self._clock = clock
+        # Optional research lens: an extra instruction appended to the RCE user prompt.
+        self.lens = lens
 
     # -- low-level call -------------------------------------------------------------
     def _build_client(self) -> Any:
@@ -270,6 +273,11 @@ class OpenRouterResearchConversationProvider:
                 "Context-aware enrichment is OpenAI-only; the council uses the standard RCE prompt."
             )
         user_prompt = OpenAIResearchConversationProvider._user_prompt(None, request)  # stateless
+        if self.lens:
+            user_prompt += (
+                "\n\nRESEARCH LENS FOR THIS ANSWER (apply it when choosing and ranking companies; "
+                "keep the same output format):\n" + self.lens
+            )
         try:
             text, record, raw = self.chat(RCE_SYSTEM_PROMPT, user_prompt, role="rce_interpret")
             structured_response, warnings, errors = parse_structured_response(

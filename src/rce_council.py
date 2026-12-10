@@ -47,10 +47,32 @@ from src.research_conversation import (
 
 
 COUNCIL_PROVIDER_NAME = "council"
-COUNCIL_VERSION = "rce-council-v0.2"
+COUNCIL_VERSION = "rce-council-v0.3"  # v0.3 adds optional lenses; with lenses off it behaves as v0.2
 MAX_CRITIQUE_ITEMS = 5          # per reviewed list, for each of "add" and "remove"
 MAX_START_HERE = 10             # referee's "start here" shortlist
 COUNCIL_TIERS = ("core", "adjacent", "optional")
+
+# Research lenses (v0.3): each researcher looks at the theme from a different angle,
+# so the council's members make different mistakes instead of the same ones.
+COUNCIL_LENSES: dict[str, str] = {
+    "claude": (
+        "Supply-chain mapper. Map the theme as a value chain, layer by layer: inputs and materials, "
+        "components, equipment, integration, operators and services. Make sure every layer that matters "
+        "is represented, including less obvious mid-cap and upstream suppliers, and say which layer each "
+        "company sits in."
+    ),
+    "gpt": (
+        "Revenue follower. Include a company only if the theme is a material part of its revenue or growth "
+        "today, and say roughly how exposed it is (high, medium or low) in the rationale. Prefer pure plays. "
+        "Leave out large companies for which the theme is a small fraction of the business, even well-known ones."
+    ),
+    "deepseek": (
+        "Skeptic. Favor companies with concrete, checkable involvement: products shipping, named customers, "
+        "reported revenue. Leave out names that are popular with the theme but only loosely connected, "
+        "speculative pre-revenue stories, and companies included only because of their size. In each "
+        "rationale, state the evidence that ties the company to the theme."
+    ),
+}
 LIVE_COUNCIL_VERIFICATION_MARKER = "LIVE_RCE_COUNCIL_RESPONSE"
 DEFAULT_COUNCIL_MAX_COST_USD = 1.00
 MIN_SUCCESSFUL_MEMBERS = 2
@@ -86,6 +108,7 @@ Your job is to judge, not to merge. Rules:
 - Two agreement counts are given. "independent" counts members that named a company before seeing each other's lists; "after_critique" counts them after the critique round. Independent agreement is stronger evidence, because agreement after the critique can come from persuasion.
 - Write one short inclusion_rationale for each company you keep.
 - List unresolved disagreements: companies the members clearly disagreed about.
+- If member_lenses are given, each member answered from a different angle on purpose. A company named by only one member may reflect that member's lens rather than a weak fit; judge it on its merits.
 - Do not give buy, sell or hold advice.
 
 Respond with one JSON object only, in this shape:
@@ -226,6 +249,27 @@ def ticker_identities(member_lists: dict[str, list[dict[str, Any]]]) -> dict[str
     return {node[2:]: find(node) for node in list(parent) if node.startswith("t:")}
 
 
+def draft_overlap(member_lists: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """How alike the researchers' lists are: shared companies / all companies, per pair and on average.
+
+    Companies are matched across tickers by name, as in agreement counting. Lower means the
+    researchers covered more different ground.
+    """
+    identity = ticker_identities(member_lists)
+    sets = {
+        label: {identity[_ticker(row.get("ticker"))] for row in rows if _ticker(row.get("ticker"))}
+        for label, rows in member_lists.items()
+    }
+    labels = sorted(sets)
+    pairs: dict[str, float] = {}
+    for i, left in enumerate(labels):
+        for right in labels[i + 1:]:
+            union = sets[left] | sets[right]
+            pairs[f"{left}|{right}"] = round(len(sets[left] & sets[right]) / len(union), 4) if union else 0.0
+    average = round(sum(pairs.values()) / len(pairs), 4) if pairs else 0.0
+    return {"pairs": pairs, "average": average}
+
+
 def count_agreement(member_lists: dict[str, list[dict[str, Any]]]) -> dict[str, list[str]]:
     """Ticker -> sorted member labels that named that company (under any of its tickers)."""
     identity = ticker_identities(member_lists)
@@ -262,10 +306,14 @@ class ResearchCouncil:
         self._clock = clock
         # Optional live status lines ("[draft] claude done (110s)"); scripts print them.
         self.progress = progress
+
+    @property
+    def model_name(self) -> str:
         mode = "" if self.config.critique_enabled else "|no-critique"
-        self.model_name = (
-            f"council:{'+'.join(labels)}>referee:{referee.label}{mode}"
-        )
+        if any(getattr(member, "lens", None) for member in self.members):
+            mode += "|lenses"
+        labels = "+".join(member.label for member in self.members)
+        return f"council:{labels}>referee:{self.referee.label}{mode}"
 
     # -- helpers --------------------------------------------------------------------
     def _say(self, message: str) -> None:
@@ -327,6 +375,7 @@ class ResearchCouncil:
             "members": [{"label": m.label, "model": m.model_name} for m in self.members],
             "referee": {"label": self.referee.label, "model": self.referee.model_name},
             "critique_enabled": self.config.critique_enabled,
+            "lenses": {m.label: m.lens for m in self.members if getattr(m, "lens", None)} or None,
             "max_cost_usd": self.config.max_cost_usd,
             "stages": [],
             "calls": [],
@@ -385,8 +434,11 @@ class ResearchCouncil:
         active = [member for member in self.members if member.label in drafts]
         final_lists = {label: list(rows) for label, rows in draft_lists.items()}
         # Agreement before anyone has seen another list: the honest confidence signal.
-        independent = count_agreement({label: fact_check_candidates(rows)[0] for label, rows in draft_lists.items()})
+        checked_drafts = {label: fact_check_candidates(rows)[0] for label, rows in draft_lists.items()}
+        independent = count_agreement(checked_drafts)
         ledger["independent_agreement"] = independent
+        ledger["draft_overlap"] = draft_overlap(checked_drafts)
+        self._say(f"[draft] overlap between researchers: {ledger['draft_overlap']['average']:.0%}")
 
         # 2-3. Critique round, then each researcher fixes its own list once.
         if not self.config.critique_enabled:
@@ -442,6 +494,8 @@ class ResearchCouncil:
             "referee": ledger["referee"],
             "agreement": agreement,
             "independent_agreement": independent,
+            "draft_overlap": ledger.get("draft_overlap"),
+            "lenses": ledger.get("lenses"),
             "tier_counts": {tier: sum(1 for row in final if row.get("council_tier") == tier) for tier in COUNCIL_TIERS},
             "start_here": [row["ticker"] for row in final if row.get("start_here")],
             "unresolved_disagreements": ledger.get("unresolved_disagreements", []),
@@ -462,7 +516,14 @@ class ResearchCouncil:
     ) -> dict[str, list[dict[str, Any]]]:
         def critique(member: CouncilAgent) -> tuple[dict[str, Any], Any]:
             others = {label: _compact(rows) for label, rows in draft_lists.items() if label != member.label}
-            user = json.dumps({"research_question": request.original_question, "other_members_lists": others})
+            payload: dict[str, Any] = {"research_question": request.original_question, "other_members_lists": others}
+            if getattr(member, "lens", None):
+                payload["your_lens"] = member.lens
+                payload["note"] = (
+                    "Each member answered with a different lens. Judge their lists on whether the companies "
+                    "belong in the research question, not on whether they match your own lens."
+                )
+            user = json.dumps(payload)
             return member.complete_json(CRITIC_SYSTEM_PROMPT, user, role="critique")
 
         feedback: dict[str, list[dict[str, Any]]] = {member.label: [] for member in active}
@@ -569,6 +630,7 @@ class ResearchCouncil:
         user = json.dumps({
             "research_question": request.original_question,
             "member_lists": {label: _compact(rows) for label, rows in checked.items()},
+            **({"member_lenses": ledger["lenses"]} if ledger.get("lenses") else {}),
             "agreement_counts": {
                 t: {
                     "independent": f"{len(independent.get(t, []))} of {member_count}",
@@ -717,6 +779,7 @@ def build_default_council(
     member_models: dict[str, str] | None = None,
     client: Any | None = None,
     progress: Callable[[str], None] | None = None,
+    lenses: bool = False,
 ) -> ResearchCouncil:
     """Claude + GPT + DeepSeek researchers through OpenRouter, Claude Sonnet referee by default."""
     from src.research_conversation.openrouter_provider import (
@@ -726,7 +789,10 @@ def build_default_council(
 
     models = member_models or COUNCIL_MEMBER_MODELS
     members = [
-        OpenRouterResearchConversationProvider(model, api_key=api_key, client=client, label=label)
+        OpenRouterResearchConversationProvider(
+            model, api_key=api_key, client=client, label=label,
+            lens=COUNCIL_LENSES.get(label) if lenses else None,
+        )
         for label, model in models.items()
     ]
     referee_id = referee_model or COUNCIL_MEMBER_MODELS["claude"]

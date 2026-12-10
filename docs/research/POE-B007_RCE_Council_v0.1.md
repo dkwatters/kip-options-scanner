@@ -126,6 +126,41 @@ Re-scoring the saved council record offline showed that scoring v0.1 is not a fa
 
 The GPT seat moved from GPT-5.4 mini to GPT-5.4, the closest tier match to Claude Sonnet 5.5 (about +$0.10 per council question). All benchmark runs should now use `--persist`, so that any future scoring change can re-score them for free.
 
+## v0.3: researcher lenses, and the tools to judge them (2026-12-09)
+
+**Lenses** (`--provider council-lenses`, `RCE_PROVIDER=council-lenses`, or `council_debug_run.py --lenses`). Each researcher gets a fixed lens, so the members make different mistakes instead of the same ones:
+
+| Seat | Lens |
+| --- | --- |
+| Claude | Supply-chain mapper: cover every layer of the value chain, including less obvious suppliers |
+| GPT | Revenue follower: only companies where the theme is material to revenue; prefer pure plays |
+| DeepSeek | Skeptic: concrete evidence only; cut popular-but-loose fits and speculative stories |
+
+The critique round tells each reviewer its own lens and asks it to judge the other lists on the question, not on its lens. The referee sees every member's lens and is told that a company named by only one member may reflect that lens. With lenses off, the council behaves exactly as v0.2.
+
+**Measurement tools (no model calls):**
+
+- **Draft overlap**, recorded on every council run: the share of companies two researchers both named, out of all the companies either named, matched across tickers. In the first live run (no lenses) it averaged 42%.
+- **`scripts/check_research_tickers.py`**: a Tradier lookup of every named company (read-only, free). It reports errors (not found, or a ticker that belongs to a different company) and non-US formats separately.
+- **`scripts/blind_grade.py`**: builds a blind A/B grading sheet from two saved answers (top 10, start-here names first), keeps the answer key in a separate file, then reveals and tallies.
+- **`scripts/forward_log.py`**: records a list with today's date and a theme ETF, and checks it at 1, 3 and 6 months. Forward-only, because models trained on past outcomes cannot be backtested honestly. It does not block any decision.
+- **`council_debug_run.py --single MODEL`**: runs one model alone on any question, including custom questions that are not benchmarks.
+
+### Milestone: do lenses earn the default? (agreed 2026-12-09)
+
+Questions: `critical-infrastructure-cybersecurity`, `fintech`, and one custom question from the product owner (AI-driven risk to cryptography in production, framed apart from quantum computing). Each runs four ways: GPT-5.4 alone, Claude Sonnet 5.5 alone, the council, and the lens council. Estimated cost is about $5. All runs are saved.
+
+Pass bar, all required:
+
+1. Average draft overlap at or below about 34% (at least 20% below the plain council).
+2. In the blind grade, the product owner prefers the lens council on at least 2 of 3 questions against the plain council, and it is no worse than the best single model on at least 2 of 3.
+3. Ticker errors no higher than the plain council.
+4. Benchmark score (v0.2) within 0.02 of the plain council on each benchmark question.
+5. At most $1 per question, and no more than 25% above the plain council.
+6. All offline tests pass.
+
+If 1 fails, rewrite the lens prompts once (free) and re-run. If 1 passes and 2 fails, drop lenses and keep v0.2.
+
 ## Known limits and next steps
 
 - **Fact-check is format-only.** It does not confirm that a ticker is currently listed. Wiring `candidate_identity_validation` with a live security lookup (for example, Tradier) is the next fact-check step.

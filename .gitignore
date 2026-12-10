@@ -14,3 +14,5 @@ logs/
 .local-validation/
 .pytest-baseline-v05/
 data/research/council_debug/
+data/research/forward_log/
+data/research/grading/

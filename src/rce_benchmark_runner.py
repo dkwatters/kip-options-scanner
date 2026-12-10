@@ -100,7 +100,7 @@ def create_provider(
             model_name=model or DEFAULT_RCE_OPENAI_MODEL,
             max_output_tokens=max_output_tokens,
         )
-    if normalized in {"openrouter", "council", "council-no-critique"}:
+    if normalized in {"openrouter", "council", "council-no-critique", "council-lenses"}:
         api_key = environment.get(OPENROUTER_API_KEY_ENV)
         if not api_key:
             raise BenchmarkProviderError(
@@ -118,13 +118,14 @@ def create_provider(
             )
         return build_default_council(
             api_key,
-            critique_enabled=normalized == "council",
+            critique_enabled=normalized != "council-no-critique",
+            lenses=normalized == "council-lenses",
             referee_model=model,
             max_cost_usd=float(environment.get("RCE_COUNCIL_MAX_COST_USD") or DEFAULT_COUNCIL_MAX_COST_USD),
         )
     raise BenchmarkProviderError(
         f"Unsupported RCE benchmark provider: {name}. "
-        "Expected openai, openrouter, council, council-no-critique or mock."
+        "Expected openai, openrouter, council, council-no-critique, council-lenses or mock."
     )
 
 
