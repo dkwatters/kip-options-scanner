@@ -20,6 +20,7 @@ from src.rce_benchmark_runner import (  # noqa: E402
     BenchmarkProviderError, compare_run_sets, create_provider, load_all_fixtures,
     markdown_report, run_benchmarks,
 )
+from src.rce_benchmark_metrics import SCORING_CONFIG_V0_2_PATH  # noqa: E402
 from src.research_conversation import DEFAULT_RCE_PROMPT_VERSION  # noqa: E402
 
 
@@ -31,9 +32,21 @@ def build_parser() -> argparse.ArgumentParser:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true", help="Run without database or artifact writes")
     mode.add_argument("--persist", action="store_true", help="Persist run rows and raw/parsed artifacts")
-    parser.add_argument("--provider", choices=("openai", "mock"))
-    parser.add_argument("--model")
+    parser.add_argument(
+        "--provider",
+        choices=("openai", "openrouter", "council", "council-no-critique", "council-lenses", "mock"),
+        help="council, council-no-critique and council-lenses use OpenRouter (OPENROUTER_API_KEY)",
+    )
+    parser.add_argument(
+        "--model",
+        help="Model id. For openrouter it is required (e.g. anthropic/claude-sonnet-5.5); "
+        "for council it selects the referee model.",
+    )
     parser.add_argument("--prompt-version", default=DEFAULT_RCE_PROMPT_VERSION)
+    parser.add_argument(
+        "--scoring-config", type=Path, default=SCORING_CONFIG_V0_2_PATH,
+        help="Scoring rubric version (default v0.2; pass config/rce_benchmark_scoring_v0.1.json for v0.1)",
+    )
     parser.add_argument("--label", default=f"benchmark-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--database", type=Path, default=DEFAULT_BENCHMARK_DB_PATH)
@@ -111,10 +124,13 @@ def main(argv: list[str] | None = None) -> int:
     except BenchmarkProviderError as error:
         print(f"Provider validation failed: {error}", file=sys.stderr)
         return 2
+    if hasattr(provider, "progress"):
+        provider.progress = lambda message: print("  ..." + message, file=sys.stderr, flush=True)
+        print("Running the council; each question usually takes 3-5 minutes.", file=sys.stderr, flush=True)
     results = run_benchmarks(
         fixtures, provider, run_label=args.label, prompt_version=args.prompt_version,
         persist=args.persist, database_path=args.database, artifact_dir=args.artifact_dir,
-        resume=args.resume,
+        resume=args.resume, scoring_config_path=args.scoring_config,
     )
     payload = json.dumps(results, indent=2)
     report = markdown_report(results, f"RCE Benchmark Report: {args.label}")
@@ -123,9 +139,14 @@ def main(argv: list[str] | None = None) -> int:
     for row in results:
         marker = "PASS" if row["run_status"] == "success" else "FAIL"
         score = f"{row['overall_score']:.4f}" if row.get("overall_score") is not None else "n/a"
-        print(f"{marker} {row['benchmark_id']} score={score} latency={row['latency_seconds']:.3f}s")
+        cost = row.get("estimated_cost")
+        cost_text = f"${cost:.4f}" if isinstance(cost, (int, float)) else "n/a"
+        print(f"{marker} {row['benchmark_id']} score={score} cost={cost_text} latency={row['latency_seconds']:.3f}s")
         if row["error_message"]:
             print(f"  {row['error_type']}: {row['error_message']}")
+    print(f"Scored with {args.scoring_config.name}.")
+    known_costs = [row["estimated_cost"] for row in results if isinstance(row.get("estimated_cost"), (int, float))]
+    print(f"Estimated cost: ${sum(known_costs):.4f} across {len(known_costs)} of {len(results)} run(s) with known cost.")
     print(f"Completed {len(results)} benchmark(s): {sum(row['run_status'] == 'success' for row in results)} successful, {sum(row['run_status'] != 'success' for row in results)} failed.")
     return 1 if any(row["run_status"] != "success" for row in results) else 0
 

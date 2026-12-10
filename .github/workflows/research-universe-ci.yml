@@ -14,6 +14,19 @@ on:
       - src/universe_interpretation*.py
       - src/candidate_identity_validation.py
       - src/research_conversation/**
+      - src/rce_council.py
+      - src/rce_benchmark_runner.py
+      - scripts/run_rce_benchmarks.py
+      - tests/test_rce_council.py
+      - tests/test_rce_benchmark_scoring_v0_2.py
+      - src/rce_benchmark_metrics.py
+      - config/rce_benchmark_scoring_v0.2.json
+      - scripts/rescore_rce_artifacts.py
+      - src/rce_ticker_check.py
+      - scripts/check_research_tickers.py
+      - scripts/blind_grade.py
+      - scripts/forward_log.py
+      - tests/test_rce_lens_milestone.py
       - src/observation_event_repository.py
       - src/observation_events.py
       - src/garch*.py

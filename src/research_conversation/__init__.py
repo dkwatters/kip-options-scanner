@@ -13,6 +13,9 @@ DEFAULT_RCE_PROVIDER = "mock"
 RCE_PROVIDER_ENV = "RCE_PROVIDER"
 OPENAI_API_KEY_ENV = "OPENAI_API_KEY"
 RCE_OPENAI_MODEL_ENV = "RCE_OPENAI_MODEL"
+RCE_OPENROUTER_MODEL_ENV = "RCE_OPENROUTER_MODEL"
+RCE_COUNCIL_REFEREE_MODEL_ENV = "RCE_COUNCIL_REFEREE_MODEL"
+RCE_COUNCIL_MAX_COST_ENV = "RCE_COUNCIL_MAX_COST_USD"
 RCE_CONFIDENCE_THRESHOLD_ENV = "RCE_CONFIDENCE_THRESHOLD"
 DEFAULT_RCE_CONFIDENCE_THRESHOLD = 0.70
 RCE_PARSER_MODE = "structured-json-normalizer"
@@ -1012,6 +1015,32 @@ def create_research_conversation_provider(
         return OpenAIResearchConversationProvider(
             api_key=environment.get(OPENAI_API_KEY_ENV),
             model_name=environment.get(RCE_OPENAI_MODEL_ENV),
+        )
+
+    if provider_name == "openrouter":
+        from src.research_conversation.openrouter_provider import (
+            COUNCIL_MEMBER_MODELS,
+            OPENROUTER_API_KEY_ENV,
+            OpenRouterResearchConversationProvider,
+        )
+
+        return OpenRouterResearchConversationProvider(
+            model_name=environment.get(RCE_OPENROUTER_MODEL_ENV) or COUNCIL_MEMBER_MODELS["claude"],
+            api_key=environment.get(OPENROUTER_API_KEY_ENV),
+        )
+
+    if provider_name in {"council", "council-no-critique", "council-lenses"}:
+        from src.rce_council import DEFAULT_COUNCIL_MAX_COST_USD, build_default_council
+        from src.research_conversation.openrouter_provider import OPENROUTER_API_KEY_ENV
+
+        return build_default_council(
+            environment.get(OPENROUTER_API_KEY_ENV),
+            critique_enabled=provider_name != "council-no-critique",
+            lenses=provider_name == "council-lenses",
+            referee_model=environment.get(RCE_COUNCIL_REFEREE_MODEL_ENV) or None,
+            max_cost_usd=float(
+                environment.get(RCE_COUNCIL_MAX_COST_ENV) or DEFAULT_COUNCIL_MAX_COST_USD
+            ),
         )
 
     return MockResearchConversationProvider()

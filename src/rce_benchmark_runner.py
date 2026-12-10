@@ -26,6 +26,20 @@ from src.research_conversation.openai_provider import (
     DEFAULT_RCE_OPENAI_MODEL, LIVE_OPENAI_PROVIDER_VERIFICATION_MARKER,
     OpenAIResearchConversationProvider,
 )
+from src.research_conversation.openrouter_provider import (
+    DEFAULT_OPENROUTER_MAX_OUTPUT_TOKENS, LIVE_OPENROUTER_PROVIDER_VERIFICATION_MARKER,
+    OPENROUTER_API_KEY_ENV, OpenRouterResearchConversationProvider,
+)
+from src.rce_council import (
+    DEFAULT_COUNCIL_MAX_COST_USD, LIVE_COUNCIL_VERIFICATION_MARKER, build_default_council,
+)
+
+# Each live provider stamps a marker on a genuine (non-mock, non-fallback) response.
+LIVE_PROVIDER_MARKERS = {
+    "openai": LIVE_OPENAI_PROVIDER_VERIFICATION_MARKER,
+    "openrouter": LIVE_OPENROUTER_PROVIDER_VERIFICATION_MARKER,
+    "council": LIVE_COUNCIL_VERIFICATION_MARKER,
+}
 
 
 DEFAULT_FIXTURE_DIR = Path("tests/fixtures/rce_benchmarks")
@@ -86,7 +100,44 @@ def create_provider(
             model_name=model or DEFAULT_RCE_OPENAI_MODEL,
             max_output_tokens=max_output_tokens,
         )
-    raise BenchmarkProviderError(f"Unsupported RCE benchmark provider: {name}. Expected openai or mock.")
+    if normalized in {"openrouter", "council", "council-no-critique", "council-lenses"}:
+        api_key = environment.get(OPENROUTER_API_KEY_ENV)
+        if not api_key:
+            raise BenchmarkProviderError(
+                f"{OPENROUTER_API_KEY_ENV} is required for an {normalized} benchmark run; mock fallback is forbidden."
+            )
+        if normalized == "openrouter":
+            if not model:
+                raise BenchmarkProviderError(
+                    "--model is required for openrouter, e.g. anthropic/claude-sonnet-5.5."
+                )
+            return OpenRouterResearchConversationProvider(
+                model,
+                api_key=api_key,
+                max_output_tokens=max_output_tokens or DEFAULT_OPENROUTER_MAX_OUTPUT_TOKENS,
+            )
+        return build_default_council(
+            api_key,
+            critique_enabled=normalized != "council-no-critique",
+            lenses=normalized == "council-lenses",
+            referee_model=model,
+            max_cost_usd=float(environment.get("RCE_COUNCIL_MAX_COST_USD") or DEFAULT_COUNCIL_MAX_COST_USD),
+        )
+    raise BenchmarkProviderError(
+        f"Unsupported RCE benchmark provider: {name}. "
+        "Expected openai, openrouter, council, council-no-critique, council-lenses or mock."
+    )
+
+
+def _estimated_cost(
+    response: ResearchConversationResponse | None, model: str, usage: dict[str, int], config: dict[str, Any],
+) -> float | None:
+    """Prefer the provider's own per-call cost (OpenRouter, council); else the config rate table."""
+    raw = response.raw_response if response is not None else None
+    if isinstance(raw, dict) and "estimated_cost_usd" in raw:
+        cost = raw.get("estimated_cost_usd")
+        return float(cost) if isinstance(cost, (int, float)) else None
+    return estimate_cost(model, usage, config)
 
 
 def _validate_response(response: ResearchConversationResponse, selected_provider: str) -> tuple[bool, bool]:
@@ -98,8 +149,8 @@ def _validate_response(response: ResearchConversationResponse, selected_provider
         raise BenchmarkProviderError("Provider fallback or mock substitution detected; benchmark result rejected.")
     artifact = response.structured_response
     schema_valid = not response.errors and isinstance(artifact, dict) and isinstance(artifact.get("candidate_securities"), list)
-    if selected_provider == "openai":
-        provider_valid = artifact.get("provider_verification_marker") == LIVE_OPENAI_PROVIDER_VERIFICATION_MARKER
+    if selected_provider in LIVE_PROVIDER_MARKERS:
+        provider_valid = artifact.get("provider_verification_marker") == LIVE_PROVIDER_MARKERS[selected_provider]
     else:
         provider_valid = selected_provider == "mock"
     return schema_valid, provider_valid
@@ -109,8 +160,8 @@ def _response_integrity(response: ResearchConversationResponse, selected_provide
     artifact = response.structured_response
     schema_valid = not response.errors and isinstance(artifact, dict) and isinstance(artifact.get("candidate_securities"), list)
     provider_valid = response.metadata.provider_name == selected_provider
-    if selected_provider == "openai":
-        provider_valid = provider_valid and artifact.get("provider_verification_marker") == LIVE_OPENAI_PROVIDER_VERIFICATION_MARKER
+    if selected_provider in LIVE_PROVIDER_MARKERS:
+        provider_valid = provider_valid and artifact.get("provider_verification_marker") == LIVE_PROVIDER_MARKERS[selected_provider]
     elif selected_provider == "mock":
         provider_valid = provider_valid and not response.metadata.fallback_used
     else:
@@ -134,13 +185,14 @@ def run_benchmark(
     persist: bool = False, database_path: Path | str = DEFAULT_BENCHMARK_DB_PATH,
     artifact_dir: Path | str = DEFAULT_ARTIFACT_DIR,
     clock: Callable[[], float] = perf_counter,
+    scoring_config_path: Path | str | None = None,
 ) -> dict[str, Any]:
     metadata = fixture["benchmark"]
     run_id = uuid.uuid4().hex
     started_at = datetime.now(timezone.utc).isoformat()
     selected_provider = str(getattr(provider, "provider_name", "unknown"))
     selected_model = str(getattr(provider, "model_name", "unknown"))
-    config = load_scoring_config()
+    config = load_scoring_config(scoring_config_path) if scoring_config_path else load_scoring_config()
     response: ResearchConversationResponse | None = None
     elapsed = 0.0
     try:
@@ -154,7 +206,9 @@ def run_benchmark(
         response = with_rce_diagnostics(response, selected_provider_name=selected_provider)
         schema_valid, provider_valid = _validate_response(response, selected_provider)
         if not schema_valid:
-            raise BenchmarkProviderError("RCE response failed parser/schema validation.")
+            details = list(response.errors) + [w for w in response.warnings if "failed" in w.casefold()]
+            suffix = (" Provider said: " + " | ".join(details[:4])) if details else ""
+            raise BenchmarkProviderError("RCE response failed parser/schema validation." + suffix)
         if response.has_errors:
             raise BenchmarkProviderError("; ".join(response.errors))
         if not provider_valid:
@@ -201,7 +255,7 @@ def run_benchmark(
         "benchmark_version": metadata["version"], "run_label": run_label,
         "provider": selected_provider, "model": selected_model, "prompt_version": prompt_version,
         "run_timestamp": started_at, "latency_seconds": elapsed,
-        "usage": usage, "estimated_cost": estimate_cost(selected_model, usage, config),
+        "usage": usage, "estimated_cost": _estimated_cost(response, selected_model, usage, config),
         "raw_candidate_count": raw_count, "parsed_candidate_count": parsed_count,
         "verified_candidate_count": verified_count, "run_status": run_status,
         "schema_valid": bool(schema_valid), "provider_verification_valid": bool(provider_valid),
@@ -222,6 +276,7 @@ def run_benchmarks(
     prompt_version: str = DEFAULT_RCE_PROMPT_VERSION, persist: bool = False,
     database_path: Path | str = DEFAULT_BENCHMARK_DB_PATH,
     artifact_dir: Path | str = DEFAULT_ARTIFACT_DIR, resume: bool = False,
+    scoring_config_path: Path | str | None = None,
 ) -> list[dict[str, Any]]:
     completed: set[str] = set()
     if resume and persist and Path(database_path).exists():
@@ -233,6 +288,7 @@ def run_benchmarks(
         results.append(run_benchmark(
             fixture, provider, run_label=run_label, prompt_version=prompt_version,
             persist=persist, database_path=database_path, artifact_dir=artifact_dir,
+            scoring_config_path=scoring_config_path,
         ))
     return results
 
