@@ -173,6 +173,8 @@ def build_contribution_report(record: dict[str, Any], final: list[dict[str, Any]
         "used_perspectives": bool(lenses),
         "critique_enabled": record.get("critique_enabled"),
         "draft_overlap": (record.get("draft_overlap") or {}).get("average"),
+        "critique_ran": bool(critique_stage),
+        "stop_reasons": list(record.get("stop_reasons") or []),
         "final_count": len(final_rows),
         "final_sources": sources,
         "final": final_rows,
@@ -188,6 +190,9 @@ def format_contribution_report(report: dict[str, Any]) -> str:
         f"Critique: {'on' if report.get('critique_enabled') else 'off'}   "
         + (f"First-draft overlap: {overlap:.0%}" if isinstance(overlap, (int, float)) else "")
     )
+    if report.get("critique_enabled") and not report.get("critique_ran"):
+        lines.append("NOTE: the critique round did not run (" + ", ".join(report.get("stop_reasons") or ["unknown"])
+                     + "), so the critique lines below are empty.")
     s = report["final_sources"]
     lines.append(
         f"Final list ({report['final_count']}): named by all {s['all']}, by some {s['some']}, "
@@ -208,6 +213,8 @@ def format_contribution_report(report: dict[str, Any]) -> str:
             else:
                 status = "left out by referee"
             lines.append(f"    {u['ticker']:8} {str(u.get('company_name') or '')[:34]:34} {status}")
+        if not report.get("critique_ran"):
+            continue
         given = m["suggestions_given"]
         removes = [g for g in given if g["action"] == "remove"]
         adds = [g for g in given if g["action"] == "add"]

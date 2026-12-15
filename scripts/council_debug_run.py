@@ -105,12 +105,16 @@ def main() -> int:
                   f"invented-removed {stage['removed_invented']}  left-out-unanimous {stage['omitted_unanimous']}")
     final = (response.structured_response or {}).get("candidate_securities") or []
     if final:
-        print("\nFinal ranking (agreement: independent / after critique; * = start here):")
+        print("\nFinal ranking (agreement: independent / after critique; * = start here):" if record
+              else "\nAnswer, in the model's order:")
         tier = None
         for row in final:
             if row.get("council_tier") and row.get("council_tier") != tier:
                 tier = row.get("council_tier")
                 print(f"  -- {str(tier).upper()} --")
+            if not record:  # a single model: no tiers, agreement or council rank
+                print(f"  {final.index(row) + 1:>2}.  {row.get('ticker'):10} {row.get('company_name')}")
+                continue
             star = "*" if row.get("start_here") else " "
             agree = f"{row.get('independent_agreement_label', '?')} / {row.get('agreement_label', '?')}"
             print(f"  {row.get('council_rank', '?'):>2}.{star} {row.get('ticker'):8} {agree:14} {row.get('company_name')}")

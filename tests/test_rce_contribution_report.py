@@ -65,6 +65,17 @@ class ContributionReportTest(unittest.TestCase):
         self.assertIn("DEEPSEEK - Skeptic", text)
         self.assertIn("dropped after critique", text)
 
+    def test_skipped_critique_is_stated_not_shown_as_zeros(self):
+        from tests.test_rce_council import FakeOpenRouter, _ask, _council as council
+
+        response = _ask(council(FakeOpenRouter(cost_per_call=0.01), max_cost_usd=0.05))
+        report = build_contribution_report(response.raw_response["council_record"],
+                                           response.structured_response["candidate_securities"])
+        self.assertFalse(report["critique_ran"])
+        text = format_contribution_report(report)
+        self.assertIn("critique round did not run", text)
+        self.assertNotIn("Critique: suggested", text)
+
     def test_reads_debug_file_and_benchmark_folder(self):
         record, final = _run(lenses=False)
         with tempfile.TemporaryDirectory() as tmp:
