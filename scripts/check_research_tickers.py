@@ -15,6 +15,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+try:  # Keys (OPENROUTER_API_KEY, TRADIER_API_TOKEN, ...) from the repo .env; values already set in the shell win.
+    from dotenv import load_dotenv
+
+    load_dotenv(ROOT / ".env")
+except ImportError:  # pragma: no cover
+    pass
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
