@@ -47,7 +47,7 @@ from src.research_conversation import (
 
 
 COUNCIL_PROVIDER_NAME = "council"
-COUNCIL_VERSION = "rce-council-v0.3"  # v0.3 adds optional lenses; with lenses off it behaves as v0.2
+COUNCIL_VERSION = "rce-council-v0.4"  # v0.3 adds optional lenses; with lenses off it behaves as v0.2
 MAX_CRITIQUE_ITEMS = 5          # per reviewed list, for each of "add" and "remove"
 MAX_START_HERE = 10             # referee's "start here" shortlist
 COUNCIL_TIERS = ("core", "adjacent", "optional")
@@ -62,20 +62,27 @@ COUNCIL_LENSES: dict[str, str] = {
         "company sits in."
     ),
     "gpt": (
-        "Revenue follower. Include a company only if the theme is a material part of its revenue or growth "
-        "today, and say roughly how exposed it is (high, medium or low) in the rationale. Prefer pure plays. "
-        "Leave out large companies for which the theme is a small fraction of the business, even well-known ones."
+        "Customer-side follower. Start from the buyers that drive this theme (for example hyperscalers, "
+        "colocation and data-center operators, and the utilities and developers that serve them) and work back "
+        "to the suppliers with disclosed orders, backlog, contracts or named customers tied to the theme. "
+        "In each rationale, name that evidence."
     ),
     "deepseek": (
-        "Skeptic. Favor companies with concrete, checkable involvement: products shipping, named customers, "
-        "reported revenue. Leave out names that are popular with the theme but only loosely connected, "
-        "speculative pre-revenue stories, and companies included only because of their size. In each "
-        "rationale, state the evidence that ties the company to the theme."
+        "International and mid-cap scout. The large US leaders will be covered by other researchers. "
+        "Concentrate on companies listed outside the US and on mid and small caps, wherever in the theme they "
+        "sit. Include at most 10 US large caps. For non-US companies give the home-market ticker and say which "
+        "exchange it trades on."
     ),
 }
 LIVE_COUNCIL_VERIFICATION_MARKER = "LIVE_RCE_COUNCIL_RESPONSE"
 DEFAULT_COUNCIL_MAX_COST_USD = 1.00
 MIN_SUCCESSFUL_MEMBERS = 2
+MAX_FINAL_CANDIDATES = 40
+SKEPTIC_REVIEW = (
+    "Review as a skeptic. Suggest removing names that are only loosely connected to the question, popular with "
+    "the theme but without concrete involvement, speculative pre-revenue stories, or included only because of "
+    "their size. Each removal must say what evidence is missing."
+)
 RATIONALE_PREVIEW_CHARS = 200
 
 CRITIC_SYSTEM_PROMPT = """You are a researcher agent on a research council. You already produced your own candidate list for this research question. Now review the OTHER members' candidate lists for the same question.
@@ -102,7 +109,8 @@ Your job is to judge, not to merge. Rules:
   - core: the question is mainly about this company's business.
   - adjacent: clearly involved, but the theme is a smaller part of its business.
   - optional: a loose or speculative fit.
-- Leave out companies that do not belong. You do not have to keep every company.
+- Keep at most {max_final} companies. The list is for a person to research, so a shorter, well-judged list is better than a complete one. Leave out companies that do not belong; you do not have to keep every company.
+- Every optional company needs a rationale that says why it is still worth a look.
 - Rank companies within each tier by how central they are to the question.
 - Mark at most 10 companies as start_here: the best first places to research.
 - Two agreement counts are given. "independent" counts members that named a company before seeing each other's lists; "after_critique" counts them after the critique round. Independent agreement is stronger evidence, because agreement after the critique can come from persuasion.
@@ -112,7 +120,7 @@ Your job is to judge, not to merge. Rules:
 - Do not give buy, sell or hold advice.
 
 Respond with one JSON object only, in this shape:
-{"ranked_candidates": [{"ticker": "...", "company_name": "...", "subdomain": "...", "tier": "core", "start_here": true, "inclusion_rationale": "...", "confidence": 0.0}], "unresolved_disagreements": [{"ticker": "...", "summary": "..."}], "summary": "..."}"""
+{{"ranked_candidates": [{{"ticker": "...", "company_name": "...", "subdomain": "...", "tier": "core", "start_here": true, "inclusion_rationale": "...", "confidence": 0.0}}], "unresolved_disagreements": [{{"ticker": "...", "summary": "..."}}], "summary": "..."}}""".format(max_final=MAX_FINAL_CANDIDATES)
 
 
 class CouncilAgent(Protocol):
@@ -130,6 +138,7 @@ class CouncilAgent(Protocol):
 class CouncilConfig:
     critique_enabled: bool = True
     max_cost_usd: float = DEFAULT_COUNCIL_MAX_COST_USD
+    max_final: int = MAX_FINAL_CANDIDATES
     parallel: bool = True
 
 
@@ -366,20 +375,36 @@ class ResearchCouncil:
         ledger["total_usage"]["output_tokens"] += int(record.get("output_tokens") or 0)
         ledger["total_usage"]["reasoning_tokens"] += int(record.get("reasoning_tokens") or 0)
 
-    def _budget_stop(self, ledger: dict[str, Any], stage: str, calls: int, weight: float = 1.0) -> str | None:
+    # Stage cost as a share of the researchers' own first-draft costs. Calibrated on the
+    # Dec 9 and Dec 15 live runs (critique 11-21%, revision 16-35% of the same researcher's
+    # draft; referee 46-49% of the largest draft), with a safety margin.
+    STAGE_COST_SHARE = {"critique": 0.25, "revision": 0.45, "referee": 0.60}
+
+    def _draft_costs(self, ledger: dict[str, Any]) -> dict[str, float]:
+        return {
+            str(c.get("member")): float(c.get("cost_usd") or 0.0)
+            for c in ledger["calls"] if c.get("role") == "draft"
+        }
+
+    def _budget_stop(self, ledger: dict[str, Any], stage: str, members: list[str] | None = None) -> str | None:
         """Soft cost stop, checked before each stage starts. Returns a stop reason or None.
 
         This is NOT a hard ceiling: calls already running finish and are paid for, and the
-        projection below is an estimate. The run can still end above max_cost_usd by up to
-        roughly one stage. The hard ceiling is the spending limit on the OpenRouter key.
+        projection is an estimate, so a run can still end above max_cost_usd. The hard
+        ceiling is the spending limit on the OpenRouter key.
         - Spent already at or over the limit: stop.
         - Any earlier call's cost unknown: stop, because the limit can't be checked.
-        - Spent + projected stage cost over the limit: stop. Projection = the most expensive
-          call so far x calls in the stage x weight (the referee reads every list: weight 2).
+        - Spent + projected stage cost over the limit: stop. Projection = STAGE_COST_SHARE x
+          the first-draft cost of each researcher in the stage (referee: x the largest draft).
         """
         spent = ledger["total_cost_usd"]
-        largest = max((c.get("cost_usd") or 0.0 for c in ledger["calls"]), default=0.0)
-        projected = round(largest * calls * weight, 6)
+        drafts = self._draft_costs(ledger)
+        share = self.STAGE_COST_SHARE[stage]
+        if stage == "referee":
+            projected = share * max(drafts.values(), default=0.0)
+        else:
+            projected = share * sum(drafts.get(label, 0.0) for label in (members or drafts))
+        projected = round(projected, 6)
         check = {"before": stage, "spent_usd": spent, "projected_stage_usd": projected,
                  "limit_usd": self.config.max_cost_usd}
         if spent >= self.config.max_cost_usd:
@@ -478,11 +503,11 @@ class ResearchCouncil:
         # 2-3. Critique round, then each researcher fixes its own list once.
         if not self.config.critique_enabled:
             ledger["stop_reasons"].append("critique_disabled")
-        elif stop := self._budget_stop(ledger, "critique", len(active)):
+        elif stop := self._budget_stop(ledger, "critique", [m.label for m in active]):
             ledger["stop_reasons"].append(stop)
         else:
             feedback = self._critique(request, active, draft_lists, ledger)
-            revisers = sum(1 for m in active if any(i["remove"] or i["add"] for i in feedback.get(m.label, [])))
+            revisers = [m.label for m in active if any(i["remove"] or i["add"] for i in feedback.get(m.label, []))]
             if not revisers:
                 ledger["stop_reasons"].append("critique_suggested_no_changes")
             elif stop := self._budget_stop(ledger, "revision", revisers):
@@ -506,7 +531,7 @@ class ResearchCouncil:
             raise CouncilError("No candidates survived the fact-check.")
 
         # 6. Referee.
-        if stop := self._budget_stop(ledger, "referee", 1, weight=2.0):
+        if stop := self._budget_stop(ledger, "referee"):
             ledger["stop_reasons"].append(stop)
             if stop.startswith("cost_unknown"):
                 raise CouncilError(
@@ -566,6 +591,7 @@ class ResearchCouncil:
                     "Each member answered with a different lens. Judge their lists on whether the companies "
                     "belong in the research question, not on whether they match your own lens."
                 )
+                payload["review_as_skeptic"] = SKEPTIC_REVIEW
             user = json.dumps(payload)
             return member.complete_json(CRITIC_SYSTEM_PROMPT, user, role="critique")
 
@@ -735,6 +761,13 @@ class ResearchCouncil:
             final.append(row)
         # Tiers first (core, adjacent, optional), the referee's order within each tier.
         final.sort(key=lambda row: COUNCIL_TIERS.index(row["council_tier"]))
+        if len(final) > self.config.max_final:
+            cut = [row["ticker"] for row in final[self.config.max_final:]]
+            final = final[: self.config.max_final]
+            ledger["warnings"].append(
+                f"Referee kept {len(final) + len(cut)} companies; only the first {self.config.max_final} "
+                "(by tier, then the referee's order) were kept. Cut: " + ", ".join(cut)
+            )
         starred = 0
         for position, row in enumerate(final, start=1):
             row["council_rank"] = position

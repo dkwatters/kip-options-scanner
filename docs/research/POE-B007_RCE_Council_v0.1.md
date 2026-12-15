@@ -197,3 +197,21 @@ Consequence for the first integration: the council is offered for Launch Researc
    - **The hard ceiling is the spending limit on the OpenRouter key.**
 3. **Benchmark identity (P2).** The council's `model_name` now includes the council version, every seat's model ID, the referee model and the variant. `--resume` refuses a run label recorded with a different provider, model, prompt version or scoring config.
 4. **Provider contracts (P2).** The capability-specific interfaces are documented in the contract (PR #10). Misspelled `RCE_PROVIDER` values still fall back to mock. That behavior predates the council and is left unchanged; a test now records it.
+
+## Smoke test and v0.4 (Dec 15, 2026)
+
+Smoke test, `ai-power-supply-chain`, council v0.3 with perspectives: $0.59, no errors.
+- **First-draft overlap rose to 48%** (Dec 9: 42%; target ≤34%). GPT (revenue follower) and DeepSeek (skeptic) overlapped 56%, because both perspectives are strictness filters and converge on the same established names.
+- **The critique round did not run.** The cost projection assumed each critique call would cost as much as the largest draft.
+- The referee kept 66 companies. Score v0.2: 0.955, against 0.943 for GPT-5.4 alone ($0.20). Ticker errors: 4 of 66.
+
+Cost calibration from the Dec 9 and Dec 15 live runs: a critique call costs 11–21% of the same researcher's first draft, a revision 16–35%, and the referee 46–49% of the largest draft. GPT-5.4 as a drafter cost $0.20, against $0.04 for gpt-5.4-mini.
+
+v0.4 changes:
+- **Cost projection** uses stage shares of the researchers' own draft costs: critique 0.25, revision 0.45, referee 0.60 × the largest draft.
+- **Perspectives now differ by territory, not by strictness:**
+  - Claude: supply-chain mapper (unchanged)
+  - GPT: customer-side follower (buyers → suppliers with orders, backlog or contracts)
+  - DeepSeek: international and mid-cap scout
+- **The skeptic role moved into the critique round,** for every reviewer (`review_as_skeptic`).
+- **The referee keeps at most 40 companies** (`max_final`). Extras are cut in tier order with a warning, and every optional pick needs a reason.

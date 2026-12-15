@@ -274,17 +274,29 @@ class ResearchCouncilTest(unittest.TestCase):
         self.assertIn("cost_cap_reached_before_critique", response.raw_response["council_record"]["stop_reasons"])
         self.assertEqual([role for _, role, _ in client.calls].count("referee"), 0)
 
-    def test_projected_cost_skips_critique_but_lets_referee_finish_under_limit(self):
-        # Drafts cost 0.03; a 3-call critique would project to 0.06 > 0.05, so it is skipped.
-        # The referee projects to 0.03 + 2 x 0.01 = 0.05, not over the limit, so it runs.
-        client = FakeOpenRouter(cost_per_call=0.01)
-        response = _ask(_council(client, max_cost_usd=0.05))
-        record = response.raw_response["council_record"]
-        self.assertFalse(response.errors)
-        self.assertIn("cost_cap_projected_before_critique", record["stop_reasons"])
-        self.assertEqual([role for _, role, _ in client.calls].count("critique"), 0)
-        self.assertLessEqual(record["total_cost_usd"], 0.05)
-        self.assertEqual([c["before"] for c in record["budget_checks"]], ["critique", "referee"])
+    def _ledger(self, drafts):
+        calls = [{"role": "draft", "member": label, "cost_usd": cost} for label, cost in drafts.items()]
+        return {"calls": calls, "total_cost_usd": round(sum(drafts.values()), 6), "cost_complete": True}
+
+    def test_projection_uses_calibrated_stage_shares(self):
+        # The Dec 15 live drafts: the old check (largest call x 3) wrongly skipped the critique.
+        council = _council(FakeOpenRouter())
+        ledger = self._ledger({"claude": 0.249714, "gpt": 0.2014525, "deepseek": 0.0161315})
+        self.assertIsNone(council._budget_stop(ledger, "critique", ["claude", "gpt", "deepseek"]))
+        self.assertAlmostEqual(ledger["budget_checks"][-1]["projected_stage_usd"], 0.25 * 0.467298, places=5)
+        self.assertIsNone(council._budget_stop(ledger, "revision", ["claude", "gpt"]))
+        self.assertIsNone(council._budget_stop(ledger, "referee"))
+        self.assertAlmostEqual(ledger["budget_checks"][-1]["projected_stage_usd"], 0.6 * 0.249714, places=5)
+        tight = _council(FakeOpenRouter(), max_cost_usd=0.55)
+        self.assertEqual(tight._budget_stop(self._ledger({"claude": 0.249714, "gpt": 0.2014525, "deepseek": 0.0161315}),
+                                            "critique", ["claude", "gpt", "deepseek"]),
+                         "cost_cap_projected_before_critique")
+
+    def test_referee_list_is_capped_by_tier_order(self):
+        response = _ask(_council(FakeOpenRouter(), max_final=2))
+        final = response.structured_response["candidate_securities"]
+        self.assertEqual([row["council_tier"] for row in final], ["core", "core"])
+        self.assertTrue(any("only the first 2" in w for w in response.raw_response["council_record"]["warnings"]))
 
     def test_parallel_drafts_can_overshoot_the_soft_limit_then_the_run_stops(self):
         # Documents the soft stop: the three drafts run at once, so spend can pass the limit
