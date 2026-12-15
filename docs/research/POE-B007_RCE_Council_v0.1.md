@@ -215,3 +215,13 @@ v0.4 changes:
   - DeepSeek: international and mid-cap scout
 - **The skeptic role moved into the critique round,** for every reviewer (`review_as_skeptic`).
 - **The referee keeps at most 40 companies** (`max_final`). Extras are cut in tier order with a warning, and every optional pick needs a reason.
+
+### v0.4 live run (Dec 15, 2026) and ticker fix
+
+Live run, `ai-power-supply-chain`, $0.83: critique ran; first-draft overlap 26% (from 48%); final list 40; ticker errors 3 of 40; score v0.2 0.958 (GPT-5.4 alone: 0.943 at $0.20).
+
+The fact-check removed 18 of DeepSeek's international names. Two causes:
+- The perspective's wording made the model append the exchange to the ticker, e.g. `SU.PA (EURONEXT PARIS)`.
+- The format rule rejected numeric home-market listings such as `6501.T` and `2308.TW`.
+
+Fixed in the council only; the shared `TICKER_PATTERN` is unchanged. `_ticker` strips a trailing parenthetical, `COUNCIL_TICKER_PATTERN` accepts numeric listings with an exchange suffix, and the perspective now says to put the exchange in the rationale.

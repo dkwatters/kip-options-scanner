@@ -70,8 +70,8 @@ COUNCIL_LENSES: dict[str, str] = {
     "deepseek": (
         "International and mid-cap scout. The large US leaders will be covered by other researchers. "
         "Concentrate on companies listed outside the US and on mid and small caps, wherever in the theme they "
-        "sit. Include at most 10 US large caps. For non-US companies give the home-market ticker and say which "
-        "exchange it trades on."
+        "sit. Include at most 10 US large caps. For non-US companies put only the home-market ticker in the "
+        "ticker field (for example SU.PA or 6501.T) and name the exchange in the rationale, never in the ticker."
     ),
 }
 LIVE_COUNCIL_VERIFICATION_MARKER = "LIVE_RCE_COUNCIL_RESPONSE"
@@ -154,8 +154,16 @@ def _record_dict(record: Any) -> dict[str, Any]:
     return dict(record) if isinstance(record, dict) else {"record": str(record)}
 
 
+# The council's own format check. It accepts everything the shared TICKER_PATTERN accepts,
+# plus numeric home-market listings with an exchange suffix (6501.T, 2308.TW, 267260.KS,
+# 600406.SS). The shared pattern, which the app also uses, is unchanged.
+COUNCIL_TICKER_PATTERN = re.compile(r"^(?:[A-Z][A-Z0-9.-]{0,15}|[0-9]{3,6}\.[A-Z]{1,2})$")
+
+
 def _ticker(value: Any) -> str:
-    return str(value or "").strip().upper()
+    # Models sometimes append the exchange: "SU.PA (EURONEXT PARIS)" -> "SU.PA".
+    text = re.sub(r"\s*\([^)]*\)\s*$", "", str(value or "").strip())
+    return text.strip().upper()
 
 
 def _compact(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -205,7 +213,7 @@ def fact_check_candidates(candidates: list[dict[str, Any]]) -> tuple[list[dict[s
             continue
         row = _normalize_candidate(raw)
         ticker = row["ticker"] or ""
-        if not ticker or not TICKER_PATTERN.match(ticker):
+        if not ticker or not COUNCIL_TICKER_PATTERN.match(ticker):
             removed.append({"ticker": ticker or None, "company_name": row["company_name"], "reason": "invalid_or_missing_ticker"})
             continue
         if not row["company_name"]:

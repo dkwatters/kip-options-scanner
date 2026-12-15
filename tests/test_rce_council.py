@@ -415,6 +415,15 @@ class IdentityAndProgressTest(unittest.TestCase):
         self.assertTrue(any(line.startswith("[referee] done") for line in lines))
 
 
+class TickerFormatTest(unittest.TestCase):
+    def test_exchange_names_are_stripped_and_numeric_home_listings_kept(self):
+        rows = [_row(t, "Example") for t in ["SU.PA (EURONEXT PARIS)", "6501.T", "2308.TW", "267260.KS",
+                                              "POWERINDIA.NS (NSE)", "bad ticker!"]]
+        kept, removed = fact_check_candidates(rows)
+        self.assertEqual([r["ticker"] for r in kept], ["SU.PA", "6501.T", "2308.TW", "267260.KS", "POWERINDIA.NS"])
+        self.assertEqual([r["ticker"] for r in removed], ["BAD TICKER!"])
+
+
 class WiringTest(unittest.TestCase):
     def test_benchmark_failure_shows_the_real_provider_error(self):
         fixture = load_all_fixtures(DEFAULT_FIXTURE_DIR)[0]
