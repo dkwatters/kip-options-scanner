@@ -132,6 +132,10 @@ def main() -> int:
         "structured_response": response.structured_response,
     }, indent=2, default=str), encoding="utf-8")
     print(f"\nFull record saved to {path}")
+    if record:
+        from src.rce_contribution_report import build_contribution_report, format_contribution_report
+
+        print("\n" + format_contribution_report(build_contribution_report(record, final)))
     return 1 if response.errors else 0
 
 

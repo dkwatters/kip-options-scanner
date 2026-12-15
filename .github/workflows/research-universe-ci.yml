@@ -28,6 +28,9 @@ on:
       - scripts/forward_log.py
       - tests/test_rce_lens_milestone.py
       - tests/test_rce_council_app_paths.py
+      - src/rce_contribution_report.py
+      - scripts/council_contribution_report.py
+      - tests/test_rce_contribution_report.py
       - src/observation_event_repository.py
       - src/observation_events.py
       - src/garch*.py

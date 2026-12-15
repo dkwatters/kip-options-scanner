@@ -180,3 +180,7 @@ Consequence for the first integration: the council is offered for Launch Researc
 - **No council view in the UI yet.** The app returns the council's ranked list through the existing RCE screens; agreement labels and the run record are in the response but not yet displayed. Deferred until the benchmark shows the council is worth keeping.
 - **Prices are list-price estimates** dated 2026-12-03 when OpenRouter does not report actual cost.
 - **Pending:** one live preview run, then the five persisted runs above, then an adopt-or-reject decision against the bar set in advance.
+
+## Contribution report (Dec 15, 2026)
+
+`scripts/council_contribution_report.py` reads a saved council run and shows who contributed what: each researcher's finds that no one else named and whether the referee kept them, the cuts and adds it suggested in the critique and which were accepted, and where every company on the final list came from. It calls no model and costs nothing. `scripts/council_debug_run.py` now prints it at the end of every council run. Tested offline only (`tests/test_rce_contribution_report.py`); not yet run on a live council.
