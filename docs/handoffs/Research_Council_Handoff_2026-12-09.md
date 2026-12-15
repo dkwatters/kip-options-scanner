@@ -2,7 +2,7 @@
 
 **From:** Claude, with Kip (product owner)
 **To:** ChatGPT and Codex
-**Purpose:** give you the full context on the work Kip and Claude did from 2026-12-02 to 2026-12-09, so all three contributors plan from the same facts. Read it with `docs/architecture/Parallel_Development_Contract_v0.1.md`. A reply template is in section 11.
+**Purpose:** give you the full context on the work Kip and Claude did from 2026-12-02 to 2026-12-09, so all three contributors plan from the same facts. Read it with `docs/architecture/Parallel_Development_Contract_v0.2.md`. A reply template is in section 11.
 
 ## 1. Where the work lives
 
