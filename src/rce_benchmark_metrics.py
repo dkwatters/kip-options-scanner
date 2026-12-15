@@ -15,6 +15,27 @@ from typing import Any
 
 
 DEFAULT_SCORING_CONFIG_PATH = Path("config/rce_benchmark_scoring_v0.1.json")
+SCORING_CONFIG_V0_2_PATH = Path("config/rce_benchmark_scoring_v0.2.json")
+METRICS_V0_2 = "rce-benchmark-metrics-v0.2"
+_CATEGORY_STOPWORDS = {"and", "the", "of", "for", "to", "in", "a", "an", "related", "other"}
+
+
+def _content_words(value: Any) -> set[str]:
+    return {word for word in _key(value).split() if word not in _CATEGORY_STOPWORDS and len(word) > 1}
+
+
+def _category_name_matches(expected: Any, returned_names: set[str]) -> bool:
+    """v0.2: names match when one's content words contain the other's, or they share at least half."""
+    want = _content_words(expected)
+    if not want:
+        return False
+    for name in returned_names:
+        got = _content_words(name)
+        if not got:
+            continue
+        if want <= got or got <= want or len(want & got) / len(want | got) >= 0.5:
+            return True
+    return False
 REVIEW_STATUSES = {
     "valid_novel_discovery", "weak_but_relevant", "out_of_scope", "incorrect",
     "needs_verification",
@@ -123,6 +144,7 @@ def evaluate_benchmark(
     config: dict[str, Any] | None = None,
 ) -> EvaluationResult:
     config = config or load_scoring_config()
+    v2 = config.get("metric_version") == METRICS_V0_2
     candidates = _returned_candidates(artifact)
     returned_by_id = {candidate_identity(row): (rank, row) for rank, row in enumerate(candidates, 1) if candidate_identity(row)}
     categories = {row["category_name"]: row for row in fixture["categories"]}
@@ -153,7 +175,7 @@ def evaluate_benchmark(
             "expected_classification": security["expectation"],
             "expected_category": security["category_name"], "returned_category": returned_category,
             "category_match": returned and _key(returned_category) == _key(security["category_name"]),
-            "rationale_present": bool(candidate.get("role_summary") and candidate.get("inclusion_rationale")),
+            "rationale_present": bool(candidate.get("inclusion_rationale")) if v2 else bool(candidate.get("role_summary") and candidate.get("inclusion_rationale")),
             "evidence_present": _evidence_present(candidate),
             "listing_valid": returned and violation is None,
             "public_status_valid": returned and violation != "non_public_investable_candidate",
@@ -174,11 +196,12 @@ def evaluate_benchmark(
             "expected_category": None,
             "returned_category": candidate.get("category") or candidate.get("subdomain"),
             "category_match": False,
-            "rationale_present": bool(candidate.get("role_summary") and candidate.get("inclusion_rationale")),
+            "rationale_present": bool(candidate.get("inclusion_rationale")) if v2 else bool(candidate.get("role_summary") and candidate.get("inclusion_rationale")),
             "evidence_present": _evidence_present(candidate), "listing_valid": violation is None,
             "public_status_valid": violation is None,
             "validation_status": candidate.get("entity_validation_status") or "unverified",
-            "verified_public": False,
+            # v0.2: a well-formed, validated candidate outside the answer key still counts as valid.
+            "verified_public": bool(v2 and candidate.get("entity_validation_status") == "valid" and violation is None),
             "comparison_outcome": "unexpected_candidate", "reviewer_status": "needs_verification",
             "reviewer_notes": None, "listing_violation": violation,
         })
@@ -200,9 +223,19 @@ def evaluate_benchmark(
     category_results: list[dict[str, Any]] = []
     coverage_num = coverage_den = 0.0
     excluded_categories_returned = 0
+    returned_expected_categories = {
+        _key(row["expected_category"]) for row in candidate_results
+        if row["returned"] and row.get("expected_category")
+    }
     for category in fixture["categories"]:
         status = category["expected_status"]
-        returned = _key(category["category_name"]) in returned_category_names
+        if v2:
+            returned = (
+                _key(category["category_name"]) in returned_expected_categories
+                or _category_name_matches(category["category_name"], returned_category_names)
+            )
+        else:
+            returned = _key(category["category_name"]) in returned_category_names
         weight = float(config["category_weights"].get(status, 0.0))
         credit = weight if returned and status != "excluded" else 0.0
         if status != "excluded":

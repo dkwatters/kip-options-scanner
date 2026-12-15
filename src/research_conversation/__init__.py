@@ -13,7 +13,14 @@ DEFAULT_RCE_PROVIDER = "mock"
 RCE_PROVIDER_ENV = "RCE_PROVIDER"
 OPENAI_API_KEY_ENV = "OPENAI_API_KEY"
 RCE_OPENAI_MODEL_ENV = "RCE_OPENAI_MODEL"
+RCE_OPENROUTER_MODEL_ENV = "RCE_OPENROUTER_MODEL"
+RCE_COUNCIL_REFEREE_MODEL_ENV = "RCE_COUNCIL_REFEREE_MODEL"
+RCE_COUNCIL_MAX_COST_ENV = "RCE_COUNCIL_MAX_COST_USD"
 RCE_CONFIDENCE_THRESHOLD_ENV = "RCE_CONFIDENCE_THRESHOLD"
+# Which provider the Research Launchpad (context-aware enrichment) uses when RCE_PROVIDER
+# selects OpenRouter or the council. Those providers only serve Launch Research.
+RCE_LAUNCHPAD_PROVIDER_ENV = "RCE_LAUNCHPAD_PROVIDER"
+LAUNCHPAD_PROVIDERS = ("openai", "mock")
 DEFAULT_RCE_CONFIDENCE_THRESHOLD = 0.70
 RCE_PARSER_MODE = "structured-json-normalizer"
 RCE_SCHEMA_VERSION = "rce-response-schema-v0.1"
@@ -1000,6 +1007,46 @@ def research_conversation_confidence_threshold(
     return normalized_threshold
 
 
+class ResearchPathRouter:
+    """Sends each app request to the provider for its research path.
+
+    Launch Research (standard RCE requests) goes to `research`, e.g. the council.
+    The Research Launchpad (context-aware enrichment requests) goes to `launchpad`,
+    which stays on the OpenAI (or explicit mock) path it used before the council existed.
+    """
+
+    def __init__(self, research: ResearchConversationProvider, launchpad: ResearchConversationProvider):
+        self.research = research
+        self.launchpad = launchpad
+
+    @property
+    def provider_name(self) -> str:
+        return self.research.provider_name
+
+    @property
+    def model_name(self) -> str:
+        return self.research.model_name
+
+    def provider_for(self, request: "ResearchConversationRequest") -> ResearchConversationProvider:
+        from src.research_conversation.openai_provider import RCE_CONTEXT_AWARE_ENRICHMENT_PROMPT_VERSION
+
+        if request.prompt_version == RCE_CONTEXT_AWARE_ENRICHMENT_PROMPT_VERSION:
+            return self.launchpad
+        return self.research
+
+    def interpret(self, request: "ResearchConversationRequest") -> "ResearchConversationResponse":
+        return self.provider_for(request).interpret(request)
+
+
+def _launchpad_provider(environment) -> ResearchConversationProvider:
+    name = (environment.get(RCE_LAUNCHPAD_PROVIDER_ENV) or "openai").strip().lower()
+    if name not in LAUNCHPAD_PROVIDERS:
+        raise ValueError(
+            f"{RCE_LAUNCHPAD_PROVIDER_ENV}={name!r} is not supported; use one of: {', '.join(LAUNCHPAD_PROVIDERS)}."
+        )
+    return create_research_conversation_provider({**environment, RCE_PROVIDER_ENV: name})
+
+
 def create_research_conversation_provider(
     env: dict[str, str] | None = None,
 ) -> ResearchConversationProvider:
@@ -1013,6 +1060,36 @@ def create_research_conversation_provider(
             api_key=environment.get(OPENAI_API_KEY_ENV),
             model_name=environment.get(RCE_OPENAI_MODEL_ENV),
         )
+
+    if provider_name == "openrouter":
+        from src.research_conversation.openrouter_provider import (
+            COUNCIL_MEMBER_MODELS,
+            OPENROUTER_API_KEY_ENV,
+            OpenRouterResearchConversationProvider,
+        )
+
+        return ResearchPathRouter(
+            OpenRouterResearchConversationProvider(
+                model_name=environment.get(RCE_OPENROUTER_MODEL_ENV) or COUNCIL_MEMBER_MODELS["claude"],
+                api_key=environment.get(OPENROUTER_API_KEY_ENV),
+            ),
+            _launchpad_provider(environment),
+        )
+
+    if provider_name in {"council", "council-no-critique", "council-lenses"}:
+        from src.rce_council import DEFAULT_COUNCIL_MAX_COST_USD, build_default_council
+        from src.research_conversation.openrouter_provider import OPENROUTER_API_KEY_ENV
+
+        council = build_default_council(
+            environment.get(OPENROUTER_API_KEY_ENV),
+            critique_enabled=provider_name != "council-no-critique",
+            lenses=provider_name == "council-lenses",
+            referee_model=environment.get(RCE_COUNCIL_REFEREE_MODEL_ENV) or None,
+            max_cost_usd=float(
+                environment.get(RCE_COUNCIL_MAX_COST_ENV) or DEFAULT_COUNCIL_MAX_COST_USD
+            ),
+        )
+        return ResearchPathRouter(council, _launchpad_provider(environment))
 
     return MockResearchConversationProvider()
 
@@ -1028,6 +1105,8 @@ __all__ = [
     "RCE_OPENAI_MODEL_ENV",
     "RCE_PARSER_MODE",
     "RCE_PROVIDER_ENV",
+    "RCE_LAUNCHPAD_PROVIDER_ENV",
+    "ResearchPathRouter",
     "RCE_SCHEMA_VERSION",
     "RCE_ENTITY_VALIDATION_VERSION",
     "MockResearchConversationProvider",
