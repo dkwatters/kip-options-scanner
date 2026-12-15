@@ -390,8 +390,8 @@ if "current_research_universe" not in st.session_state:
     )
 render_current_research_universe_page()
 ''').run()
+        # Form inputs are delivered with the submit event, not on a separate rerun.
         next(row for row in app.text_area if row.label == "Ticker symbols").set_value("ZS")
-        app.run()
         next(button for button in app.button if button.label == "Add Companies").click()
         app.run()
         self.assertFalse(app.exception)
@@ -410,8 +410,8 @@ if "current_research_universe" not in st.session_state:
     st.session_state.current_research_universe = ResearchUniverseReviewService().assemble(universe_id="unresolved", title="Unresolved")
 render_current_research_universe_page()
 ''').run()
+        # Form inputs are delivered with the submit event, not on a separate rerun.
         next(row for row in app.text_area if row.label == "Ticker symbols").set_value("zscalar")
-        app.run()
         next(button for button in app.button if button.label == "Add Companies").click()
         app.run()
         member_table = app.dataframe[0].value
