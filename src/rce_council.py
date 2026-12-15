@@ -62,10 +62,11 @@ COUNCIL_LENSES: dict[str, str] = {
         "company sits in."
     ),
     "gpt": (
-        "Customer-side follower. Start from the buyers that drive this theme (for example hyperscalers, "
-        "colocation and data-center operators, and the utilities and developers that serve them) and work back "
-        "to the suppliers with disclosed orders, backlog, contracts or named customers tied to the theme. "
-        "In each rationale, name that evidence."
+        "Customer-side follower. Identify who buys what this theme sells, then list the publicly traded "
+        "companies that SELL to those buyers. Do not list the buyers themselves unless they also sell into the "
+        "theme. Include a company only if you can name concrete evidence that buyers are paying it for this: "
+        "a disclosed order, contract, backlog, or named customer. Put that evidence in the rationale. "
+        "If you cannot name evidence, leave the company out."
     ),
     "deepseek": (
         "International and mid-cap scout. The large US leaders will be covered by other researchers. "

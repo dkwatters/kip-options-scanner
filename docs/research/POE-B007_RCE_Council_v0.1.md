@@ -225,3 +225,12 @@ The fact-check removed 18 of DeepSeek's international names. Two causes:
 - The format rule rejected numeric home-market listings such as `6501.T` and `2308.TW`.
 
 Fixed in the council only; the shared `TICKER_PATTERN` is unchanged. `_ticker` strips a trailing parenthetical, `COUNCIL_TICKER_PATTERN` accepts numeric listings with an exchange suffix, and the perspective now says to put the exchange in the rationale.
+
+### GPT perspective revised (Dec 15, 2026)
+
+In the v0.4 run, GPT's customer-side perspective named 28 companies no other researcher named, and 4 reached the final list. Most were the buyers themselves (utilities, power producers), because the wording said to "start from the buyers" and gave AI-infrastructure examples. A few were clear misfits (Warner Music Group, Pampa Energia). The revised wording:
+- lists only the companies that sell to the buyers, not the buyers;
+- uses no theme-specific examples, so it fits any question;
+- requires named evidence (an order, contract, backlog or named customer) for every company.
+
+Planned milestone question 3 (Kip, Dec 15): "Which publicly traded companies are positioned to help organizations find and fix weaknesses in cryptography already running in production, as AI makes those weaknesses faster and cheaper to discover and exploit? Exclude quantum-computing threats and post-quantum migration."
