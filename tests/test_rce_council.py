@@ -274,6 +274,37 @@ class ResearchCouncilTest(unittest.TestCase):
         self.assertIn("cost_cap_reached_before_critique", response.raw_response["council_record"]["stop_reasons"])
         self.assertEqual([role for _, role, _ in client.calls].count("referee"), 0)
 
+    def test_projected_cost_skips_critique_but_lets_referee_finish_under_limit(self):
+        # Drafts cost 0.03; a 3-call critique would project to 0.06 > 0.05, so it is skipped.
+        # The referee projects to 0.03 + 2 x 0.01 = 0.05, not over the limit, so it runs.
+        client = FakeOpenRouter(cost_per_call=0.01)
+        response = _ask(_council(client, max_cost_usd=0.05))
+        record = response.raw_response["council_record"]
+        self.assertFalse(response.errors)
+        self.assertIn("cost_cap_projected_before_critique", record["stop_reasons"])
+        self.assertEqual([role for _, role, _ in client.calls].count("critique"), 0)
+        self.assertLessEqual(record["total_cost_usd"], 0.05)
+        self.assertEqual([c["before"] for c in record["budget_checks"]], ["critique", "referee"])
+
+    def test_parallel_drafts_can_overshoot_the_soft_limit_then_the_run_stops(self):
+        # Documents the soft stop: the three drafts run at once, so spend can pass the limit
+        # before the first check. The run then stops; the hard ceiling is the OpenRouter key limit.
+        client = FakeOpenRouter(cost_per_call=0.01)
+        response = _ask(_council(client, max_cost_usd=0.025))
+        record = response.raw_response["council_record"]
+        self.assertTrue(response.errors)
+        self.assertGreater(record["total_cost_usd"], 0.025)
+        self.assertEqual([role for _, role, _ in client.calls].count("referee"), 0)
+
+    def test_unknown_cost_stops_before_spending_more(self):
+        client = FakeOpenRouter(report_cost=False)  # test/ models have no list price either
+        response = _ask(_council(client))
+        record = response.raw_response["council_record"]
+        self.assertTrue(response.errors)
+        self.assertIn("unknown", response.errors[0])
+        self.assertIn("cost_unknown_before_critique", record["stop_reasons"])
+        self.assertEqual({role for _, role, _ in client.calls}, {"draft"})
+
     def test_referee_that_only_invents_companies_fails_the_run(self):
         bad = {(REFEREE, "referee"): {"ranked_candidates": [_row("NVDA", "Nvidia")]}}
         response = _ask(_council(FakeOpenRouter(overrides=bad)))
@@ -383,15 +414,41 @@ class WiringTest(unittest.TestCase):
 
     def test_app_factory_builds_council_and_variants(self):
         env = {"RCE_PROVIDER": "council", "OPENROUTER_API_KEY": "test-key"}
-        council = create_research_conversation_provider(env)
+        council = create_research_conversation_provider(env).research
         self.assertIsInstance(council, ResearchCouncil)
         self.assertTrue(council.config.critique_enabled)
         self.assertEqual([m.model_name for m in council.members],
                          ["anthropic/claude-sonnet-5.5", "openai/gpt-5.4", "deepseek/deepseek-v4.1-flash"])
-        plain = create_research_conversation_provider({**env, "RCE_PROVIDER": "council-no-critique"})
+        plain = create_research_conversation_provider({**env, "RCE_PROVIDER": "council-no-critique"}).research
         self.assertFalse(plain.config.critique_enabled)
         single = create_research_conversation_provider({**env, "RCE_PROVIDER": "openrouter"})
         self.assertEqual(single.provider_name, "openrouter")
+
+    def test_council_identity_names_every_model_and_variant(self):
+        name = _council(FakeOpenRouter()).model_name
+        self.assertIn("claude=test/claude", name)
+        self.assertIn("gpt=test/gpt", name)
+        self.assertIn("referee=test/referee", name)
+        self.assertNotEqual(name, _council(FakeOpenRouter(), critique_enabled=False).model_name)
+
+    def test_resume_refuses_a_label_recorded_with_a_different_setup(self):
+        import tempfile
+        from pathlib import Path
+
+        from src.rce_benchmark_runner import run_benchmarks
+
+        fixture = load_all_fixtures(DEFAULT_FIXTURE_DIR)[:1]
+        with tempfile.TemporaryDirectory() as tmp:
+            kwargs = dict(run_label="same-label", persist=True, database_path=Path(tmp) / "b.sqlite",
+                          artifact_dir=Path(tmp) / "artifacts")
+            first = run_benchmarks(fixture, _council(FakeOpenRouter()), **kwargs)
+            self.assertEqual(first[0]["run_status"], "success")
+            # Same setup: resume skips the finished benchmark.
+            self.assertEqual(run_benchmarks(fixture, _council(FakeOpenRouter()), resume=True, **kwargs), [])
+            # Different setup under the same label: refused.
+            with self.assertRaises(BenchmarkProviderError) as caught:
+                run_benchmarks(fixture, _council(FakeOpenRouter(), critique_enabled=False), resume=True, **kwargs)
+            self.assertIn("different setup", str(caught.exception))
 
     def test_benchmark_provider_requires_key_and_never_mocks(self):
         with self.assertRaises(BenchmarkProviderError):

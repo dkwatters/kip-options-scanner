@@ -271,6 +271,28 @@ def run_benchmark(
     return result
 
 
+def _check_resume_matches(
+    previous: list[dict[str, Any]], provider: Any, run_label: str, prompt_version: str,
+    scoring_config_path: Path | str | None,
+) -> None:
+    """Refuse to resume a run label that was recorded with a different setup."""
+    config = load_scoring_config(scoring_config_path) if scoring_config_path else load_scoring_config()
+    current = {
+        "provider": str(getattr(provider, "provider_name", "unknown")),
+        "model": str(getattr(provider, "model_name", "unknown")),
+        "prompt_version": prompt_version,
+        "scoring_config_version": config["config_version"],
+    }
+    for row in previous:
+        different = {key: (row.get(key), value) for key, value in current.items() if row.get(key) != value}
+        if different:
+            details = "; ".join(f"{key}: recorded {old!r}, now {new!r}" for key, (old, new) in different.items())
+            raise BenchmarkProviderError(
+                f"Run label {run_label!r} was recorded with a different setup ({details}). "
+                "Use a new --label instead of --resume."
+            )
+
+
 def run_benchmarks(
     fixtures: Iterable[dict[str, Any]], provider: Any, *, run_label: str,
     prompt_version: str = DEFAULT_RCE_PROMPT_VERSION, persist: bool = False,
@@ -280,7 +302,9 @@ def run_benchmarks(
 ) -> list[dict[str, Any]]:
     completed: set[str] = set()
     if resume and persist and Path(database_path).exists():
-        completed = {row["benchmark_id"] for row in load_runs(run_label, database_path) if row["run_status"] == "success"}
+        previous = load_runs(run_label, database_path)
+        _check_resume_matches(previous, provider, run_label, prompt_version, scoring_config_path)
+        completed = {row["benchmark_id"] for row in previous if row["run_status"] == "success"}
     results = []
     for fixture in fixtures:
         if fixture["benchmark"]["benchmark_id"] in completed:

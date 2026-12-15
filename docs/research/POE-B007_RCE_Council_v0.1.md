@@ -184,3 +184,16 @@ Consequence for the first integration: the council is offered for Launch Researc
 ## Contribution report (Dec 15, 2026)
 
 `scripts/council_contribution_report.py` reads a saved council run and shows who contributed what: each researcher's finds that no one else named and whether the referee kept them, the cuts and adds it suggested in the critique and which were accepted, and where every company on the final list came from. It calls no model and costs nothing. `scripts/council_debug_run.py` now prints it at the end of every council run. Tested offline only (`tests/test_rce_contribution_report.py`); not yet run on a live council.
+
+## Changes from the Codex review of PR #9 (Dec 15, 2026)
+
+1. **Launchpad routing (P1).** With `RCE_PROVIDER` set to `openrouter` or a council variant, the factory now returns a `ResearchPathRouter`. Launch Research requests go to the council (or the single OpenRouter model). Launchpad (context-aware enrichment) requests go to `RCE_LAUNCHPAD_PROVIDER`, which can be `openai` (default) or `mock`; any other value is rejected. No app-owned file was edited. Tests drive the real `research_universe_builder_page._provider_suggestions` and check the council is never called. Still open, and owned by the app: the Launchpad page does not surface `response.errors` when its provider fails.
+2. **Cost limit (P1).** `max_cost_usd` is a **soft stop**, checked before each stage:
+   - It stops when spend is already at the limit, or when any earlier call's cost is unknown.
+   - It also stops when spend plus a projection would pass the limit. The projection is the most expensive call so far × the calls in the stage; the referee gets ×2.
+   - Calls already running still finish, so a run can end above the limit by up to about one stage. The three parallel drafts are the main case.
+   - Calls that error before returning are recorded as $0 (`no_response_assumed_zero`).
+   - Every check is logged in `council_record.budget_checks`.
+   - **The hard ceiling is the spending limit on the OpenRouter key.**
+3. **Benchmark identity (P2).** The council's `model_name` now includes the council version, every seat's model ID, the referee model and the variant. `--resume` refuses a run label recorded with a different provider, model, prompt version or scoring config.
+4. **Provider contracts (P2).** The capability-specific interfaces are documented in the contract (PR #10). Misspelled `RCE_PROVIDER` values still fall back to mock. That behavior predates the council and is left unchanged; a test now records it.

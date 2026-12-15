@@ -240,6 +240,11 @@ class OpenRouterResearchConversationProvider:
         except Exception as error:  # noqa: BLE001 - recorded and re-raised as a typed error
             record.latency_seconds = max(0.0, self._now() - started)
             record.error = f"{type(error).__name__}: {error}"
+            # No response came back, so there is no usage to price. OpenRouter bills
+            # completed generations; a request that errors before returning is treated as $0.
+            # (A client-side timeout on a generation that finished upstream could still be billed;
+            # the OpenRouter key's spending limit is the backstop for that case.)
+            record.cost_usd, record.cost_source = 0.0, "no_response_assumed_zero"
             raise OpenRouterCallError(record.error, record) from error
         record.latency_seconds = max(0.0, self._now() - started)
         choices = _get(raw, "choices") or []

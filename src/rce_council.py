@@ -312,8 +312,10 @@ class ResearchCouncil:
         mode = "" if self.config.critique_enabled else "|no-critique"
         if any(getattr(member, "lens", None) for member in self.members):
             mode += "|lenses"
-        labels = "+".join(member.label for member in self.members)
-        return f"council:{labels}>referee:{self.referee.label}{mode}"
+        # Full identity (council version, every seat's model, the referee's model, the variant),
+        # so benchmark runs of different setups can never be confused, even under one label.
+        roster = "+".join(f"{member.label}={member.model_name}" for member in self.members)
+        return f"{COUNCIL_VERSION}:{roster}>referee={self.referee.model_name}{mode}"
 
     # -- helpers --------------------------------------------------------------------
     def _say(self, message: str) -> None:
@@ -364,8 +366,32 @@ class ResearchCouncil:
         ledger["total_usage"]["output_tokens"] += int(record.get("output_tokens") or 0)
         ledger["total_usage"]["reasoning_tokens"] += int(record.get("reasoning_tokens") or 0)
 
-    def _over_budget(self, ledger: dict[str, Any]) -> bool:
-        return ledger["total_cost_usd"] >= self.config.max_cost_usd
+    def _budget_stop(self, ledger: dict[str, Any], stage: str, calls: int, weight: float = 1.0) -> str | None:
+        """Soft cost stop, checked before each stage starts. Returns a stop reason or None.
+
+        This is NOT a hard ceiling: calls already running finish and are paid for, and the
+        projection below is an estimate. The run can still end above max_cost_usd by up to
+        roughly one stage. The hard ceiling is the spending limit on the OpenRouter key.
+        - Spent already at or over the limit: stop.
+        - Any earlier call's cost unknown: stop, because the limit can't be checked.
+        - Spent + projected stage cost over the limit: stop. Projection = the most expensive
+          call so far x calls in the stage x weight (the referee reads every list: weight 2).
+        """
+        spent = ledger["total_cost_usd"]
+        largest = max((c.get("cost_usd") or 0.0 for c in ledger["calls"]), default=0.0)
+        projected = round(largest * calls * weight, 6)
+        check = {"before": stage, "spent_usd": spent, "projected_stage_usd": projected,
+                 "limit_usd": self.config.max_cost_usd}
+        if spent >= self.config.max_cost_usd:
+            reason = f"cost_cap_reached_before_{stage}"
+        elif not ledger["cost_complete"]:
+            reason = f"cost_unknown_before_{stage}"
+        elif spent + projected > self.config.max_cost_usd:
+            reason = f"cost_cap_projected_before_{stage}"
+        else:
+            reason = None
+        ledger.setdefault("budget_checks", []).append({**check, "stopped": reason})
+        return reason
 
     # -- protocol -------------------------------------------------------------------
     supports_context_aware_enrichment = False
@@ -452,14 +478,15 @@ class ResearchCouncil:
         # 2-3. Critique round, then each researcher fixes its own list once.
         if not self.config.critique_enabled:
             ledger["stop_reasons"].append("critique_disabled")
-        elif self._over_budget(ledger):
-            ledger["stop_reasons"].append("cost_cap_reached_before_critique")
+        elif stop := self._budget_stop(ledger, "critique", len(active)):
+            ledger["stop_reasons"].append(stop)
         else:
             feedback = self._critique(request, active, draft_lists, ledger)
-            if not any(item["remove"] or item["add"] for items in feedback.values() for item in items):
+            revisers = sum(1 for m in active if any(i["remove"] or i["add"] for i in feedback.get(m.label, [])))
+            if not revisers:
                 ledger["stop_reasons"].append("critique_suggested_no_changes")
-            elif self._over_budget(ledger):
-                ledger["stop_reasons"].append("cost_cap_reached_before_revision")
+            elif stop := self._budget_stop(ledger, "revision", revisers):
+                ledger["stop_reasons"].append(stop)
             else:
                 final_lists = self._revise(request, active, draft_lists, feedback, ledger)
 
@@ -479,9 +506,16 @@ class ResearchCouncil:
             raise CouncilError("No candidates survived the fact-check.")
 
         # 6. Referee.
-        if self._over_budget(ledger):
+        if stop := self._budget_stop(ledger, "referee", 1, weight=2.0):
+            ledger["stop_reasons"].append(stop)
+            if stop.startswith("cost_unknown"):
+                raise CouncilError(
+                    "The cost of an earlier call is unknown, so the cost limit can't be checked; "
+                    "run stopped before the referee."
+                )
             raise CouncilError(
-                f"Cost cap of ${self.config.max_cost_usd:.2f} reached before the referee; run stopped."
+                f"Cost cap of ${self.config.max_cost_usd:.2f} reached or would be exceeded by the referee "
+                f"(spent ${ledger['total_cost_usd']:.4f}); run stopped before the referee."
             )
         final = self._referee(request, checked, agreement, independent, ledger)
 

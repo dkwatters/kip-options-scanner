@@ -44,7 +44,7 @@ class LensTest(unittest.TestCase):
         self.assertNotIn("RESEARCH LENS", draft["messages"][1]["content"])
 
     def test_factory_builds_lens_council(self):
-        council = create_research_conversation_provider({"RCE_PROVIDER": "council-lenses", "OPENROUTER_API_KEY": "k"})
+        council = create_research_conversation_provider({"RCE_PROVIDER": "council-lenses", "OPENROUTER_API_KEY": "k"}).research
         self.assertIsInstance(council, ResearchCouncil)
         self.assertTrue(council.config.critique_enabled)
         self.assertTrue(all(member.lens for member in council.members))

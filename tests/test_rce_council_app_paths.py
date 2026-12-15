@@ -55,5 +55,70 @@ class ResearchLaunchpadPathTest(unittest.TestCase):
         self.assertEqual(client.calls, [])
 
 
+class PathRoutingTest(unittest.TestCase):
+    """With the council selected, only Launch Research uses it; the Launchpad keeps its own provider."""
+
+    ENV = {"RCE_PROVIDER": "council-lenses", "OPENROUTER_API_KEY": "test-key"}
+
+    def _factory(self, env, client):
+        from unittest import mock
+
+        from src.research_conversation import create_research_conversation_provider
+
+        with mock.patch("src.rce_council.build_default_council", return_value=_council(client)):
+            return create_research_conversation_provider(env)
+
+    def test_launch_research_goes_to_the_council(self):
+        client = FakeOpenRouter()
+        router = self._factory(self.ENV, client)
+        response = ResearchConversationService(router, confidence_threshold=0.6).interpret(QUESTION)
+        self.assertEqual(response.metadata.provider_name, "council")
+        self.assertTrue(client.calls)
+
+    def test_launchpad_defaults_to_openai_not_the_council(self):
+        from src.research_conversation.openai_provider import OpenAIResearchConversationProvider
+
+        router = self._factory(self.ENV, FakeOpenRouter())
+        request = ResearchUniverseEnrichmentRequestV01(_context()).provider_request()
+        self.assertIsInstance(router.provider_for(request), OpenAIResearchConversationProvider)
+
+    def test_real_launchpad_function_uses_explicit_mock_and_never_calls_the_council(self):
+        import os
+        from unittest import mock
+
+        from src import research_universe_builder_page as page
+
+        class Store:
+            def __init__(self):
+                self.events = []
+
+            def append(self, *args, **kwargs):
+                self.events.append((args, kwargs))
+
+        client = FakeOpenRouter()
+        env = {**self.ENV, "RCE_LAUNCHPAD_PROVIDER": "mock"}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch("src.rce_council.build_default_council", return_value=_council(client)), \
+                mock.patch("src.tradier_client.TradierClient", side_effect=RuntimeError("offline")):
+            store = Store()
+            page._provider_suggestions(_context(), universe_id="u-test", diagnostic_store=store)
+        self.assertEqual(client.calls, [])  # the council was never asked
+        diagnostics = store.events[0][1]["payload"]["provider_diagnostics"]
+        self.assertEqual(diagnostics["active_provider_name"], "mock")
+        self.assertEqual(diagnostics["prompt_version"], "rce-context-aware-universe-enrichment-v0.1")
+
+    def test_misspelled_rce_provider_still_falls_to_mock_pre_existing_behavior(self):
+        # Pre-existing on main and left unchanged here because the factory default is shared with
+        # the app. Recorded so a future change to reject unknown names is a deliberate decision.
+        from src.research_conversation import MockResearchConversationProvider, create_research_conversation_provider
+
+        self.assertIsInstance(create_research_conversation_provider({"RCE_PROVIDER": "councl"}),
+                              MockResearchConversationProvider)
+
+    def test_unknown_launchpad_provider_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self._factory({**self.ENV, "RCE_LAUNCHPAD_PROVIDER": "council"}, FakeOpenRouter())
+
+
 if __name__ == "__main__":
     unittest.main()
