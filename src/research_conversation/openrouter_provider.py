@@ -144,6 +144,32 @@ def _get(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
+UNSUPPORTED_ENRICHMENT_MESSAGE = (
+    "This provider does not support the Research Launchpad's context-aware enrichment. "
+    "Use RCE_PROVIDER=openai for the Launchpad; the council and OpenRouter models work in Launch Research."
+)
+
+
+def _unsupported_request_response(provider_name: str, model_name: str, request: ResearchConversationRequest) -> ResearchConversationResponse:
+    response = ResearchConversationResponse(
+        metadata=ProviderMetadata(
+            provider_name=provider_name,
+            model_name=model_name,
+            prompt_version=request.prompt_version,
+            request_timestamp=request.request_timestamp,
+            response_timestamp=utc_now(),
+            provider_error_type="UnsupportedRequest",
+            provider_error_message=UNSUPPORTED_ENRICHMENT_MESSAGE,
+        ),
+        structured_response=empty_research_conversation_structure(request.original_question),
+        confidence=None,
+        raw_response=None,
+        errors=[UNSUPPORTED_ENRICHMENT_MESSAGE],
+        warnings=[],
+    )
+    return with_rce_diagnostics(response)
+
+
 class OpenRouterResearchConversationProvider:
     """RCE provider for any OpenRouter model, plus a JSON helper for council roles."""
 
@@ -266,12 +292,22 @@ class OpenRouterResearchConversationProvider:
             record.error = str(error)
             raise OpenRouterCallError(str(error), record) from error
 
+    # -- capabilities ---------------------------------------------------------------
+    @staticmethod
+    def supported_prompt_versions(request: ResearchConversationRequest | None = None) -> set[str]:
+        """Answer types this provider produces. Context-aware enrichment (Research Launchpad)
+        needs per-company discovery lenses and evidence, which only the OpenAI provider builds."""
+        version = getattr(request, "prompt_version", None)
+        return {version} if version and version != RCE_CONTEXT_AWARE_ENRICHMENT_PROMPT_VERSION else set()
+
+    supports_context_aware_enrichment = False
+
     # -- RCE provider protocol ------------------------------------------------------
     def interpret(self, request: ResearchConversationRequest) -> ResearchConversationResponse:
-        if request.prompt_version == RCE_CONTEXT_AWARE_ENRICHMENT_PROMPT_VERSION:
-            raise NotImplementedError(
-                "Context-aware enrichment is OpenAI-only; the council uses the standard RCE prompt."
-            )
+        if request.prompt_version not in self.supported_prompt_versions(request):
+            # Fail as a normal failed response (never raise, never mock), so a screen that
+            # asks for an unsupported answer type shows an error instead of crashing.
+            return _unsupported_request_response(self.provider_name, self.model_name, request)
         user_prompt = OpenAIResearchConversationProvider._user_prompt(None, request)  # stateless
         if self.lens:
             user_prompt += (

@@ -161,6 +161,19 @@ Pass bar, all required:
 
 If 1 fails, rewrite the lens prompts once (free) and re-run. If 1 passes and 2 fails, drop lenses and keep v0.2.
 
+## App-path check before integration (2026-12-15)
+
+The council was run offline (scripted fake models) through the app's own code, on both research entry points:
+
+| App entry point | Result |
+| --- | --- |
+| **Launch Research** (`app.py`, `ResearchConversationService`) | Works. The council's ranked list arrives with its tier, agreement and start-here fields intact. No mock fallback, and a failed council run is shown as a failure. |
+| **Research Launchpad** (`research_universe_builder_page.py`, context-aware enrichment) | Not supported. The Launchpad asks for a different answer type (per-company discovery lenses and evidence), which only the OpenAI provider builds. Before this fix, a single OpenRouter model **crashed the page**. Both the council and OpenRouter models now return a clear failed response, without calling any model. |
+
+Consequence for the first integration: the council is offered for Launch Research only. The Launchpad keeps the OpenAI provider until either the council learns the enrichment format or the Launchpad picks its provider by capability (a small change on the app side). Both providers expose `supports_context_aware_enrichment = False` for that check. Tests: `tests/test_rce_council_app_paths.py`.
+
+**Naming collision to resolve before merging:** the app already uses "Discovery Lens" (a Launchpad concept), and the council v0.3 uses "lens" for a researcher's perspective. The council's term should change (for example to "perspective") before users see both.
+
 ## Known limits and next steps
 
 - **Fact-check is format-only.** It does not confirm that a ticker is currently listed. Wiring `candidate_identity_validation` with a live security lookup (for example, Tradier) is the next fact-check step.

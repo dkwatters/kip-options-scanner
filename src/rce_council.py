@@ -368,7 +368,16 @@ class ResearchCouncil:
         return ledger["total_cost_usd"] >= self.config.max_cost_usd
 
     # -- protocol -------------------------------------------------------------------
+    supports_context_aware_enrichment = False
+
     def interpret(self, request: ResearchConversationRequest) -> ResearchConversationResponse:
+        from src.research_conversation.openai_provider import RCE_CONTEXT_AWARE_ENRICHMENT_PROMPT_VERSION
+        from src.research_conversation.openrouter_provider import _unsupported_request_response
+
+        if request.prompt_version == RCE_CONTEXT_AWARE_ENRICHMENT_PROMPT_VERSION:
+            # The council merges standard research lists; it does not build the Launchpad's
+            # enrichment answer (per-company discovery lenses and evidence). Say so plainly.
+            return _unsupported_request_response(self.provider_name, self.model_name, request)
         ledger: dict[str, Any] = {
             "version": COUNCIL_VERSION,
             "question": request.original_question,

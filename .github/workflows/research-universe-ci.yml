@@ -27,6 +27,7 @@ on:
       - scripts/blind_grade.py
       - scripts/forward_log.py
       - tests/test_rce_lens_milestone.py
+      - tests/test_rce_council_app_paths.py
       - src/observation_event_repository.py
       - src/observation_events.py
       - src/garch*.py
